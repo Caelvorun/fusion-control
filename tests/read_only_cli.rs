@@ -291,3 +291,28 @@ fn tmpfs_subfeatures_are_not_inferred_from_a_filesystem_flag() {
     assert_eq!(exit, Some(2));
     assert_eq!(reply["error"]["code"], "conflicting_config");
 }
+
+#[test]
+fn dependency_conflict_is_reported_without_runtime_claims() {
+    let (exit, reply) = invoke(
+        &["--config-stdin", "feature", "get", "storage.f2fs_lz4"],
+        b"CONFIG_F2FS_FS_LZ4=y\n# CONFIG_F2FS_FS is not set\n",
+    );
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["result"]["supported"], true);
+    assert!(reply["result"]["enabled"].is_null());
+    assert_eq!(reply["result"]["verification"], "config");
+    assert_eq!(reply["result"]["state"], "conflict");
+    assert_eq!(
+        reply["result"]["dependencies"],
+        serde_json::json!(["storage.f2fs_compression"])
+    );
+
+    // A dependency with no record is unknown, not a conflict.
+    let (exit, reply) = invoke(
+        &["--config-stdin", "feature", "get", "storage.f2fs_lz4"],
+        b"CONFIG_F2FS_FS_LZ4=y\n",
+    );
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["result"]["state"], "unknown");
+}

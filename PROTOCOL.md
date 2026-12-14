@@ -30,6 +30,11 @@ P1 已实现 `status`、`capabilities` 和 `feature get ID`。后两项可用 `-
 启用；此时 `enabled=null`。单次 CLI 调用使用 `request_id=null`。
 注册表覆盖 4K、14 项已核对的容器 / VM 构建选项、KVM、六项内存及六项 TCP / 队列和十项 F2FS / TMPFS Kconfig 查询。网络查询不判断 BBR 代际、当前拥塞算法、模块加载或接口所挂队列。存储查询不判断实际挂载、压缩算法或访问权限。
 构建配置中有记录仍不代表能启动容器或虚拟机，或与厂商模块兼容。
+`dependencies` 列出该选项在注册表内的 Kconfig 依赖（仅目标已注册的边，未注册的
+Kconfig 前置条件不建模、不猜测）。当提供的配置启用某选项（`y`/`m`）而其直接或
+传递依赖在同一配置中被明确关闭（`n` / `is not set`）时，`state=conflict`；
+依赖无记录时保持未知、不报冲突，选项自身关闭时仍为 `unsupported`。
+`conflict` 是配置一致性结论，不代表运行时状态，`enabled` 仍为 `null`。
 `status` 仅报告 CLI 版本和注册表项数，不读取 stdin，不探测运行状态；
 `runtime_probe_performed=false`、`runtime_state=unknown`。其他命令尚未实现。可用 [P1 CLI 响应 JSON Schema](schemas/p1-cli-response.schema.json)
 校验这三个命令的成功与错误响应。该 Schema 不适用于未来的真机探测响应。

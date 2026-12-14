@@ -1,5 +1,11 @@
 # Project status
 
+## 2026-12-15 — Capability dependency registry and config-conflict state
+
+- The P1 registry now records conservative Kconfig dependency edges whose targets are themselves registered (zram sub-options → `memory.zram`; f2fs compression algorithms → `storage.f2fs_compression` → `storage.f2fs`; tmpfs ACL/xattr → `storage.tmpfs`). Unregistered Kconfig prerequisites remain unmodelled.
+- `capabilities` / `feature get` populate `dependencies` and report `state=conflict` when the supplied config enables an option while a direct or transitive registered dependency is explicitly off in the same config. A missing dependency record stays unknown; an option that is itself off stays `unsupported`; `enabled` remains `null` and no runtime claim is made.
+- The P1 JSON schema admits `conflict` only alongside `supported=true` from an explicit config record, and the schema checker covers the conflict response plus counterexamples. Host verification is the P1 CI on the change; no device, kernel-build or runtime evidence is claimed.
+
 ## 2026-12-12 — Internal QNN HTP v79 Android probe packaged
 
 - [Source 85553af2](https://github.com/Zhanfg/Fusion-Control/commit/85553af20b4c5f798bfff79c2f00770cce8d6ddb), official QNN Runtime 2.53.0, QNN provider 2.9.0, and ORT Android 1.30.0 assembled into a private ARM64 debug APK. Verified APK v2 signature, 24 byte-identical native library entries against official AARs (including the original v79 DSP skeleton), both original test cases, optional stock `libcdsprpc.so` declaration, and absence of network or shared-storage permissions. Verification here covers packaging and the exact bundled fixture bytes, not inference.
