@@ -7,160 +7,202 @@ pub const SCHEMA_VERSION: u8 = 1;
 struct Feature {
     id: &'static str,
     symbol: &'static str,
+    /// Registered capability IDs this option's Kconfig entry depends on.
+    /// Only edges whose target is itself registered are listed; unregistered
+    /// Kconfig prerequisites stay unmodelled rather than guessed.
+    dependencies: &'static [&'static str],
 }
 
 const FEATURES: [Feature; 38] = [
     Feature {
         id: "container.pid_namespace",
         symbol: "CONFIG_PID_NS",
+        dependencies: &[],
     },
     Feature {
         id: "container.user_namespace",
         symbol: "CONFIG_USER_NS",
+        dependencies: &[],
     },
     Feature {
         id: "vm.kvm",
         symbol: "CONFIG_KVM",
+        dependencies: &[],
     },
     Feature {
         id: "vm.virtio_net",
         symbol: "CONFIG_VIRTIO_NET",
+        dependencies: &[],
     },
     Feature {
         id: "kernel.page_4k",
         symbol: "CONFIG_ARM64_4K_PAGES",
+        dependencies: &[],
     },
     Feature {
         id: "container.sysv_ipc",
         symbol: "CONFIG_SYSVIPC",
+        dependencies: &[],
     },
     Feature {
         id: "container.posix_mqueue",
         symbol: "CONFIG_POSIX_MQUEUE",
+        dependencies: &[],
     },
     Feature {
         id: "container.ipc_namespace",
         symbol: "CONFIG_IPC_NS",
+        dependencies: &[],
     },
     Feature {
         id: "container.cgroup_pids",
         symbol: "CONFIG_CGROUP_PIDS",
+        dependencies: &[],
     },
     Feature {
         id: "container.cgroup_device",
         symbol: "CONFIG_CGROUP_DEVICE",
+        dependencies: &[],
     },
     Feature {
         id: "container.checkpoint_restore",
         symbol: "CONFIG_CHECKPOINT_RESTORE",
+        dependencies: &[],
     },
     Feature {
         id: "container.bridge_netfilter",
         symbol: "CONFIG_BRIDGE_NETFILTER",
+        dependencies: &[],
     },
     Feature {
         id: "container.netfilter_addrtype",
         symbol: "CONFIG_NETFILTER_XT_MATCH_ADDRTYPE",
+        dependencies: &[],
     },
     Feature {
         id: "container.devtmpfs",
         symbol: "CONFIG_DEVTMPFS",
+        dependencies: &[],
     },
     Feature {
         id: "vm.virtio_mmio",
         symbol: "CONFIG_VIRTIO_MMIO",
+        dependencies: &[],
     },
     Feature {
         id: "vm.vhost_net",
         symbol: "CONFIG_VHOST_NET",
+        dependencies: &[],
     },
     Feature {
         id: "memory.swap",
         symbol: "CONFIG_SWAP",
+        dependencies: &[],
     },
     Feature {
         id: "memory.zram",
         symbol: "CONFIG_ZRAM",
+        dependencies: &[],
     },
     Feature {
         id: "memory.zram_writeback",
         symbol: "CONFIG_ZRAM_WRITEBACK",
+        dependencies: &["memory.zram"],
     },
     Feature {
         id: "memory.zram_multi_comp",
         symbol: "CONFIG_ZRAM_MULTI_COMP",
+        dependencies: &["memory.zram"],
     },
     Feature {
         id: "memory.zram_lz4_default",
         symbol: "CONFIG_ZRAM_DEF_COMP_LZ4",
+        dependencies: &["memory.zram"],
     },
     Feature {
         id: "memory.zswap",
         symbol: "CONFIG_ZSWAP",
+        dependencies: &[],
     },
     Feature {
         id: "network.tcp_cubic",
         symbol: "CONFIG_TCP_CONG_CUBIC",
+        dependencies: &[],
     },
     Feature {
         id: "network.tcp_bbr",
         symbol: "CONFIG_TCP_CONG_BBR",
+        dependencies: &[],
     },
     Feature {
         id: "network.qdisc_cake",
         symbol: "CONFIG_NET_SCH_CAKE",
+        dependencies: &[],
     },
     Feature {
         id: "network.qdisc_fq",
         symbol: "CONFIG_NET_SCH_FQ",
+        dependencies: &[],
     },
     Feature {
         id: "network.qdisc_fq_codel",
         symbol: "CONFIG_NET_SCH_FQ_CODEL",
+        dependencies: &[],
     },
     Feature {
         id: "network.qdisc_pie",
         symbol: "CONFIG_NET_SCH_PIE",
+        dependencies: &[],
     },
     Feature {
         id: "storage.f2fs",
         symbol: "CONFIG_F2FS_FS",
+        dependencies: &[],
     },
     Feature {
         id: "storage.f2fs_compression",
         symbol: "CONFIG_F2FS_FS_COMPRESSION",
+        dependencies: &["storage.f2fs"],
     },
     Feature {
         id: "storage.f2fs_lzo",
         symbol: "CONFIG_F2FS_FS_LZO",
+        dependencies: &["storage.f2fs_compression"],
     },
     Feature {
         id: "storage.f2fs_lzo_rle",
         symbol: "CONFIG_F2FS_FS_LZORLE",
+        dependencies: &["storage.f2fs_compression"],
     },
     Feature {
         id: "storage.f2fs_lz4",
         symbol: "CONFIG_F2FS_FS_LZ4",
+        dependencies: &["storage.f2fs_compression"],
     },
     Feature {
         id: "storage.f2fs_lz4hc",
         symbol: "CONFIG_F2FS_FS_LZ4HC",
+        dependencies: &["storage.f2fs_compression"],
     },
     Feature {
         id: "storage.f2fs_zstd",
         symbol: "CONFIG_F2FS_FS_ZSTD",
+        dependencies: &["storage.f2fs_compression"],
     },
     Feature {
         id: "storage.tmpfs",
         symbol: "CONFIG_TMPFS",
+        dependencies: &[],
     },
     Feature {
         id: "storage.tmpfs_posix_acl",
         symbol: "CONFIG_TMPFS_POSIX_ACL",
+        dependencies: &["storage.tmpfs"],
     },
     Feature {
         id: "storage.tmpfs_xattr",
         symbol: "CONFIG_TMPFS_XATTR",
+        dependencies: &["storage.tmpfs"],
     },
 ];
 
@@ -176,6 +218,10 @@ pub enum Verification {
 pub enum State {
     Unsupported,
     Unknown,
+    /// The supplied config enables this option while a registered
+    /// dependency is explicitly off in the same config. This is a
+    /// config-consistency finding, not a runtime claim.
+    Conflict,
 }
 
 #[derive(Debug, Serialize)]
@@ -186,7 +232,7 @@ pub struct Capability {
     pub supported: Option<bool>,
     pub enabled: Option<bool>,
     pub requires_reboot: bool,
-    pub dependencies: [&'static str; 0],
+    pub dependencies: &'static [&'static str],
     pub conflicts: [&'static str; 0],
     pub permission: &'static str,
     pub verification: Verification,
@@ -278,6 +324,31 @@ pub fn registered_capabilities() -> usize {
     FEATURES.len()
 }
 
+/// True when `feature` is enabled in the parsed config but a direct or
+/// transitive registered dependency is explicitly off in the same config.
+/// A dependency with no record is unknown, never a conflict.
+fn has_disabled_dependency(
+    feature: &Feature,
+    values: &[Option<ConfigValue>; FEATURES.len()],
+) -> bool {
+    let mut stack: Vec<&str> = feature.dependencies.to_vec();
+    let mut visited: Vec<&str> = Vec::new();
+    while let Some(id) = stack.pop() {
+        if visited.contains(&id) {
+            continue;
+        }
+        visited.push(id);
+        let Some(index) = FEATURES.iter().position(|f| f.id == id) else {
+            continue;
+        };
+        if values[index] == Some(ConfigValue::Off) {
+            return true;
+        }
+        stack.extend_from_slice(FEATURES[index].dependencies);
+    }
+    false
+}
+
 pub fn capabilities(config: Option<&[u8]>) -> Result<Vec<Capability>, ProbeError> {
     let values = match config {
         Some(input) => parse_config(input)?,
@@ -288,6 +359,8 @@ pub fn capabilities(config: Option<&[u8]>) -> Result<Vec<Capability>, ProbeError
         .zip(values)
         .map(|(feature, value)| {
             let supported = value.map(|status| status != ConfigValue::Off);
+            let conflict = matches!(value, Some(ConfigValue::BuiltIn | ConfigValue::Module))
+                && has_disabled_dependency(feature, &values);
             Capability {
                 id: feature.id,
                 schema_version: SCHEMA_VERSION,
@@ -296,7 +369,7 @@ pub fn capabilities(config: Option<&[u8]>) -> Result<Vec<Capability>, ProbeError
                 // Neither built-in nor modular Kconfig proves a usable device interface.
                 enabled: None,
                 requires_reboot: false,
-                dependencies: [],
+                dependencies: feature.dependencies,
                 conflicts: [],
                 permission: "kernel.read",
                 verification: if value.is_some() {
@@ -306,6 +379,8 @@ pub fn capabilities(config: Option<&[u8]>) -> Result<Vec<Capability>, ProbeError
                 },
                 state: if supported == Some(false) {
                     State::Unsupported
+                } else if conflict {
+                    State::Conflict
                 } else {
                     State::Unknown
                 },
@@ -404,4 +479,63 @@ mod tests {
             ProbeError::UnknownFeature
         );
     }
+
+    #[test]
+    fn dependencies_are_registered_and_consistent() {
+        for feature in &FEATURES {
+            for dependency in feature.dependencies {
+                assert!(
+                    FEATURES.iter().any(|f| f.id == *dependency),
+                    "{} depends on unregistered {dependency}",
+                    feature.id
+                );
+                assert_ne!(feature.id, *dependency);
+            }
+        }
+        let row = feature("storage.f2fs_lz4", None).unwrap();
+        assert_eq!(row.dependencies, &["storage.f2fs_compression"][..]);
+        assert_eq!(row.state, State::Unknown);
+    }
+
+    #[test]
+    fn enabled_feature_with_disabled_dependency_is_conflict() {
+        // Direct dependency explicitly off.
+        let row = feature(
+            "memory.zram_writeback",
+            Some(b"CONFIG_ZRAM_WRITEBACK=y\n# CONFIG_ZRAM is not set\n"),
+        )
+        .unwrap();
+        assert_eq!(row.supported, Some(true));
+        assert_eq!(row.enabled, None);
+        assert_eq!(row.verification, Verification::Config);
+        assert_eq!(row.state, State::Conflict);
+
+        // Transitive: compression unrecorded (unknown), f2fs itself off.
+        let row = feature(
+            "storage.f2fs_lz4",
+            Some(b"CONFIG_F2FS_FS_LZ4=y\n# CONFIG_F2FS_FS is not set\n"),
+        )
+        .unwrap();
+        assert_eq!(row.state, State::Conflict);
+    }
+
+    #[test]
+    fn missing_or_enabled_dependency_is_not_conflict() {
+        for input in [
+            &b"CONFIG_ZRAM_WRITEBACK=y\n"[..],
+            &b"CONFIG_ZRAM_WRITEBACK=y\nCONFIG_ZRAM=m\n"[..],
+            // Feature itself off stays unsupported, never conflict.
+            &b"# CONFIG_ZRAM_WRITEBACK is not set\n# CONFIG_ZRAM is not set\n"[..],
+        ] {
+            let row = feature("memory.zram_writeback", Some(input)).unwrap();
+            assert_ne!(row.state, State::Conflict, "{input:?}");
+        }
+        let row = feature(
+            "memory.zram_writeback",
+            Some(b"# CONFIG_ZRAM_WRITEBACK is not set\n# CONFIG_ZRAM is not set\n"),
+        )
+        .unwrap();
+        assert_eq!(row.state, State::Unsupported);
+    }
 }
+

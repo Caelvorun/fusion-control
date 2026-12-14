@@ -38,6 +38,8 @@ class SchemaContractTest(unittest.TestCase):
             (["--config-stdin", "feature", "get", "vm.virtio_net"], fixture),
             (["--config-stdin", "feature", "get", "container.pid_namespace"], fixture),
             (["--config-stdin", "feature", "get", "network.qdisc_cake"], network_fixture),
+            (["--config-stdin", "feature", "get", "memory.zram_writeback"],
+             b"CONFIG_ZRAM_WRITEBACK=y\n# CONFIG_ZRAM is not set\n"),
         ]:
             with self.subTest(args=args):
                 p, response = invoke(args, data)
@@ -81,6 +83,20 @@ class SchemaContractTest(unittest.TestCase):
                 changed = copy.deepcopy(response)
                 changed["result"][field] = value
                 self.assertFalse(VALIDATOR.is_valid(changed))
+        # conflict requires supported=true from an explicit config record
+        _, conflict = invoke(
+            ["--config-stdin", "feature", "get", "memory.zram_writeback"],
+            b"CONFIG_ZRAM_WRITEBACK=y\n# CONFIG_ZRAM is not set\n",
+        )
+        assert conflict["result"]["state"] == "conflict"
+        assert conflict["result"]["dependencies"] == ["memory.zram"]
+        for field, value in [("supported", False), ("supported", None),
+                             ("state", "unsupported")]:
+            changed = copy.deepcopy(conflict)
+            changed["result"][field] = value
+            if field == "supported" and value is None:
+                changed["result"]["verification"] = "unknown"
+            assert not VALIDATOR.is_valid(changed), (field, value)
         for key in ("request_id", "schema_version"):
             with self.subTest(missing=key):
                 changed = copy.deepcopy(response)

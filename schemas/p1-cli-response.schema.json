@@ -114,7 +114,8 @@
         "dependencies": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
           }
         },
         "conflicts": {
@@ -135,7 +136,8 @@
         "state": {
           "enum": [
             "unknown",
-            "unsupported"
+            "unsupported",
+            "conflict"
           ]
         },
         "last_error": {
@@ -187,7 +189,10 @@
           "else": {
             "properties": {
               "state": {
-                "const": "unknown"
+                "enum": [
+                  "unknown",
+                  "conflict"
+                ]
               }
             }
           }
