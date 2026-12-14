@@ -538,4 +538,3 @@ mod tests {
         assert_eq!(row.state, State::Unsupported);
     }
 }
-
