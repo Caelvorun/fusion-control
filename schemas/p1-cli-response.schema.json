@@ -47,6 +47,9 @@
             },
             {
               "$ref": "#/$defs/status"
+            },
+            {
+              "$ref": "#/$defs/plan"
             }
           ]
         }
@@ -256,6 +259,220 @@
         }
       },
       "additionalProperties": false
+    },
+    "plan_step": {
+      "type": "object",
+      "required": [
+        "id",
+        "symbol",
+        "requested",
+        "current",
+        "action",
+        "requires_reboot"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+        },
+        "symbol": {
+          "type": "string",
+          "pattern": "^CONFIG_[A-Z0-9_]+$"
+        },
+        "requested": {
+          "type": "boolean"
+        },
+        "current": {
+          "enum": [
+            "built_in",
+            "module",
+            "off",
+            "unknown"
+          ]
+        },
+        "action": {
+          "enum": [
+            "already_configured",
+            "enable_in_config",
+            "unknown_current_state"
+          ]
+        },
+        "requires_reboot": {
+          "type": "boolean"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "current": {
+                "enum": [
+                  "built_in",
+                  "module"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "action": {
+                "const": "already_configured"
+              }
+            }
+          },
+          "else": {
+            "if": {
+              "properties": {
+                "current": {
+                  "const": "off"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "action": {
+                  "const": "enable_in_config"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "action": {
+                  "const": "unknown_current_state"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "enable_in_config"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "requires_reboot": {
+                "const": true
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "requires_reboot": {
+                "const": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "plan_blocker": {
+      "type": "object",
+      "required": [
+        "id",
+        "reason",
+        "dependency"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+        },
+        "reason": {
+          "const": "dependency_explicitly_off"
+        },
+        "dependency": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+        }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "required": [
+        "kind",
+        "applied",
+        "runtime_probe_performed",
+        "requested",
+        "steps",
+        "requires_reboot",
+        "blockers"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "plan"
+        },
+        "applied": {
+          "const": false
+        },
+        "runtime_probe_performed": {
+          "const": false
+        },
+        "requested": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+          }
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/plan_step"
+          }
+        },
+        "requires_reboot": {
+          "type": "boolean"
+        },
+        "blockers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/plan_blocker"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "steps": {
+                "contains": {
+                  "properties": {
+                    "requires_reboot": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "requires_reboot"
+                  ]
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "requires_reboot": {
+                "const": true
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "requires_reboot": {
+                "const": false
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

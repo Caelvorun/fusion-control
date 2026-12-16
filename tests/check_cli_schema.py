@@ -40,6 +40,11 @@ class SchemaContractTest(unittest.TestCase):
             (["--config-stdin", "feature", "get", "network.qdisc_cake"], network_fixture),
             (["--config-stdin", "feature", "get", "memory.zram_writeback"],
              b"CONFIG_ZRAM_WRITEBACK=y\n# CONFIG_ZRAM is not set\n"),
+            (["plan", "storage.f2fs_lz4"], b""),
+            (["--config-stdin", "plan", "storage.f2fs_lz4"],
+             b"CONFIG_F2FS_FS_LZ4=y\n# CONFIG_F2FS_FS_COMPRESSION is not set\n"),
+            (["--config-stdin", "plan", "memory.zram_writeback"],
+             b"CONFIG_ZRAM_WRITEBACK=y\n# CONFIG_ZRAM is not set\n"),
         ]:
             with self.subTest(args=args):
                 p, response = invoke(args, data)
@@ -52,6 +57,8 @@ class SchemaContractTest(unittest.TestCase):
             (["apply", "demo"], b"", "invalid_command"),
             (["--config-stdin", "status"], b"", "invalid_command"),
             (["feature", "get", "vm.missing"], b"", "unknown_feature"),
+            (["plan"], b"", "invalid_command"),
+            (["plan", "vm.missing"], b"", "unknown_feature"),
             (["--config-stdin", "capabilities"], b"\xff", "invalid_encoding"),
             (["--config-stdin", "capabilities"], b"CONFIG_KVM=YES\n", "invalid_config"),
             (["--config-stdin", "capabilities"], b"CONFIG_KVM=y\nCONFIG_KVM=n\n", "conflicting_config"),
@@ -72,6 +79,23 @@ class SchemaContractTest(unittest.TestCase):
                 changed = copy.deepcopy(status)
                 changed["result"][field] = value
                 self.assertFalse(VALIDATOR.is_valid(changed))
+
+    def test_plan_rejects_apply_and_runtime_claims(self):
+        for args, data in [
+            (["plan", "storage.f2fs_lz4"], b""),
+            (["--config-stdin", "plan", "storage.f2fs_lz4"],
+             b"CONFIG_F2FS_FS_LZ4=y\n# CONFIG_F2FS_FS_COMPRESSION is not set\n"),
+        ]:
+            with self.subTest(args=args):
+                p, response = invoke(args, data)
+                self.assertEqual(p.returncode, 0)
+                self.assertTrue(response["ok"])
+                VALIDATOR.validate(response)
+                for field, value in [("applied", True),
+                                     ("runtime_probe_performed", True)]:
+                    changed = copy.deepcopy(response)
+                    changed["result"][field] = value
+                    self.assertFalse(VALIDATOR.is_valid(changed))
 
     def test_rejects_false_runtime_and_mixed_envelopes(self):
         _, response = invoke(["feature", "get", "vm.kvm"])
