@@ -272,7 +272,7 @@ impl ProbeError {
             Self::ConflictingConfig => "A tracked option has conflicting values.",
             Self::UnknownFeature => "The feature ID is not in this registry.",
             Self::InvalidCommand => {
-                "Use status, capabilities or feature get ID. Config queries accept --config-stdin."
+                "Use status, capabilities, feature get ID or plan ID. Config queries accept --config-stdin."
             }
         }
     }
@@ -398,6 +398,189 @@ pub fn feature(id: &str, config: Option<&[u8]>) -> Result<Capability, ProbeError
         .into_iter()
         .find(|feature| feature.id == id)
         .ok_or(ProbeError::UnknownFeature)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CurrentState {
+    BuiltIn,
+    Module,
+    Off,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanAction {
+    AlreadyConfigured,
+    EnableInConfig,
+    UnknownCurrentState,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlanStep {
+    pub id: &'static str,
+    pub symbol: &'static str,
+    pub requested: bool,
+    pub current: CurrentState,
+    pub action: PlanAction,
+    pub requires_reboot: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlanBlocker {
+    pub id: &'static str,
+    pub reason: &'static str,
+    pub dependency: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Plan {
+    pub kind: &'static str,
+    pub applied: bool,
+    pub runtime_probe_performed: bool,
+    pub requested: Vec<&'static str>,
+    pub steps: Vec<PlanStep>,
+    pub requires_reboot: bool,
+    pub blockers: Vec<PlanBlocker>,
+}
+
+fn current_state(value: Option<ConfigValue>) -> CurrentState {
+    match value {
+        Some(ConfigValue::BuiltIn) => CurrentState::BuiltIn,
+        Some(ConfigValue::Module) => CurrentState::Module,
+        Some(ConfigValue::Off) => CurrentState::Off,
+        None => CurrentState::Unknown,
+    }
+}
+
+fn plan_action(current: CurrentState) -> PlanAction {
+    match current {
+        CurrentState::BuiltIn | CurrentState::Module => PlanAction::AlreadyConfigured,
+        CurrentState::Off => PlanAction::EnableInConfig,
+        CurrentState::Unknown => PlanAction::UnknownCurrentState,
+    }
+}
+
+fn push_plan_step(
+    feature: &Feature,
+    requested: bool,
+    values: &[Option<ConfigValue>; FEATURES.len()],
+    steps: &mut Vec<PlanStep>,
+) {
+    let current = current_state(
+        FEATURES
+            .iter()
+            .position(|candidate| candidate.id == feature.id)
+            .and_then(|index| values[index]),
+    );
+    let action = plan_action(current);
+    steps.push(PlanStep {
+        id: feature.id,
+        symbol: feature.symbol,
+        requested,
+        current,
+        action,
+        // Only an actual kernel-config change implies a rebuild/reboot need.
+        requires_reboot: action == PlanAction::EnableInConfig,
+    });
+}
+
+fn visit_plan_feature(
+    feature: &Feature,
+    requested: &[&'static str],
+    values: &[Option<ConfigValue>; FEATURES.len()],
+    emitted: &mut Vec<&'static str>,
+    steps: &mut Vec<PlanStep>,
+) {
+    if emitted.contains(&feature.id) {
+        return;
+    }
+    for dependency in feature.dependencies {
+        let Some(dep_feature) = FEATURES.iter().find(|candidate| candidate.id == *dependency)
+        else {
+            continue;
+        };
+        visit_plan_feature(dep_feature, requested, values, emitted, steps);
+    }
+    emitted.push(feature.id);
+    push_plan_step(feature, requested.contains(&feature.id), values, steps);
+}
+
+pub fn plan(ids: &[&str], config: Option<&[u8]>) -> Result<Plan, ProbeError> {
+    if ids.is_empty() {
+        return Err(ProbeError::InvalidCommand);
+    }
+    let mut requested: Vec<&'static str> = Vec::new();
+    for id in ids {
+        let Some(feature) = FEATURES.iter().find(|feature| feature.id == *id) else {
+            return Err(ProbeError::UnknownFeature);
+        };
+        if !requested.contains(&feature.id) {
+            requested.push(feature.id);
+        }
+    }
+    let values = match config {
+        Some(input) => parse_config(input)?,
+        None => [None; FEATURES.len()],
+    };
+    let mut emitted = Vec::new();
+    let mut steps = Vec::new();
+    for id in &requested {
+        let feature = FEATURES
+            .iter()
+            .find(|candidate| candidate.id == *id)
+            .ok_or(ProbeError::UnknownFeature)?;
+        visit_plan_feature(feature, &requested, &values, &mut emitted, &mut steps);
+    }
+    // A blocker is recorded only for a direct registered dependency that is
+    // explicitly off in the supplied config, and only when this step would
+    // otherwise be already configured or enabled in config. Unknown steps are
+    // excluded, and no config means every state is unknown, so blockers stay
+    // empty. This is a config-consistency finding, not a runtime claim.
+    let mut blockers = Vec::new();
+    if config.is_some() {
+        for step in &steps {
+            if !matches!(
+                step.action,
+                PlanAction::AlreadyConfigured | PlanAction::EnableInConfig
+            ) {
+                continue;
+            }
+            let Some(feature) = FEATURES.iter().find(|candidate| candidate.id == step.id) else {
+                continue;
+            };
+            for dependency in feature.dependencies {
+                let Some(dep_feature) = FEATURES.iter().find(|candidate| candidate.id == *dependency)
+                else {
+                    continue;
+                };
+                let Some(dep_index) = FEATURES
+                    .iter()
+                    .position(|candidate| candidate.id == dep_feature.id)
+                else {
+                    continue;
+                };
+                if current_state(values[dep_index]) == CurrentState::Off {
+                    blockers.push(PlanBlocker {
+                        id: step.id,
+                        reason: "dependency_explicitly_off",
+                        dependency: dep_feature.id,
+                    });
+                }
+            }
+        }
+    }
+    let requires_reboot = steps.iter().any(|step| step.requires_reboot);
+    Ok(Plan {
+        kind: "plan",
+        applied: false,
+        runtime_probe_performed: false,
+        requested,
+        steps,
+        requires_reboot,
+        blockers,
+    })
 }
 
 #[cfg(test)]
@@ -536,5 +719,137 @@ mod tests {
         )
         .unwrap();
         assert_eq!(row.state, State::Unsupported);
+    }
+
+    #[test]
+    fn plan_closure_orders_dependencies_before_dependents() {
+        let result = plan(&["storage.f2fs_lz4"], None).unwrap();
+        let ids: Vec<_> = result.steps.iter().map(|step| step.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "storage.f2fs",
+                "storage.f2fs_compression",
+                "storage.f2fs_lz4"
+            ]
+        );
+        assert_eq!(result.kind, "plan");
+        assert!(!result.applied);
+        assert!(!result.runtime_probe_performed);
+        assert_eq!(result.requested, vec!["storage.f2fs_lz4"]);
+        assert_eq!(
+            result
+                .steps
+                .iter()
+                .filter(|step| step.requested)
+                .map(|step| step.id)
+                .collect::<Vec<_>>(),
+            vec!["storage.f2fs_lz4"]
+        );
+        assert!(!result.requires_reboot);
+        assert!(result.blockers.is_empty());
+    }
+
+    #[test]
+    fn plan_deduplicates_requested_ids_preserving_first_order() {
+        let result = plan(
+            &[
+                "storage.f2fs_lz4",
+                "storage.f2fs_lz4",
+                "memory.zram",
+                "storage.f2fs",
+            ],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            result.requested,
+            vec!["storage.f2fs_lz4", "memory.zram", "storage.f2fs"]
+        );
+        let ids: Vec<_> = result.steps.iter().map(|step| step.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "storage.f2fs",
+                "storage.f2fs_compression",
+                "storage.f2fs_lz4",
+                "memory.zram"
+            ]
+        );
+        let f2fs = result
+            .steps
+            .iter()
+            .find(|step| step.id == "storage.f2fs")
+            .unwrap();
+        assert!(f2fs.requested);
+    }
+
+    #[test]
+    fn plan_rejects_unknown_and_empty_requests() {
+        assert_eq!(
+            plan(&["vm.missing"], None).unwrap_err(),
+            ProbeError::UnknownFeature
+        );
+        assert_eq!(plan(&[], None).unwrap_err(), ProbeError::InvalidCommand);
+    }
+
+    #[test]
+    fn plan_reports_off_dependency_blocker_enable_action_and_reboot() {
+        let result = plan(
+            &["memory.zram_writeback"],
+            Some(b"CONFIG_ZRAM_WRITEBACK=y\n# CONFIG_ZRAM is not set\n"),
+        )
+        .unwrap();
+        assert_eq!(result.steps.len(), 2);
+        let zram = &result.steps[0];
+        assert_eq!(zram.id, "memory.zram");
+        assert!(!zram.requested);
+        assert_eq!(zram.current, CurrentState::Off);
+        assert_eq!(zram.action, PlanAction::EnableInConfig);
+        assert!(zram.requires_reboot);
+        let writeback = &result.steps[1];
+        assert_eq!(writeback.id, "memory.zram_writeback");
+        assert!(writeback.requested);
+        assert_eq!(writeback.current, CurrentState::BuiltIn);
+        assert_eq!(writeback.action, PlanAction::AlreadyConfigured);
+        assert!(!writeback.requires_reboot);
+        assert!(result.requires_reboot);
+        assert_eq!(result.blockers.len(), 1);
+        let blocker = &result.blockers[0];
+        assert_eq!(blocker.id, "memory.zram_writeback");
+        assert_eq!(blocker.reason, "dependency_explicitly_off");
+        assert_eq!(blocker.dependency, "memory.zram");
+
+        let enabled = plan(&["memory.zram"], Some(b"# CONFIG_ZRAM is not set\n")).unwrap();
+        assert_eq!(enabled.steps[0].action, PlanAction::EnableInConfig);
+        assert!(enabled.steps[0].requires_reboot);
+        assert!(enabled.requires_reboot);
+        assert!(enabled.blockers.is_empty());
+    }
+
+    #[test]
+    fn plan_without_config_keeps_unknown_states() {
+        let result = plan(&["memory.zram_writeback"], None).unwrap();
+        assert!(result.steps.iter().all(|step| {
+            step.current == CurrentState::Unknown
+                && step.action == PlanAction::UnknownCurrentState
+                && !step.requires_reboot
+        }));
+        assert!(!result.requires_reboot);
+        assert!(result.blockers.is_empty());
+    }
+
+    #[test]
+    fn plan_reports_already_configured_built_in_and_module_options() {
+        let built_in = plan(&["memory.zram"], Some(b"CONFIG_ZRAM=y\n")).unwrap();
+        assert_eq!(built_in.steps[0].current, CurrentState::BuiltIn);
+        assert_eq!(built_in.steps[0].action, PlanAction::AlreadyConfigured);
+        assert!(!built_in.steps[0].requires_reboot);
+        let module = plan(&["memory.zram"], Some(b"CONFIG_ZRAM=m\n")).unwrap();
+        assert_eq!(module.steps[0].current, CurrentState::Module);
+        assert_eq!(module.steps[0].action, PlanAction::AlreadyConfigured);
+        assert!(!module.steps[0].requires_reboot);
+        assert!(!module.requires_reboot);
+        assert!(module.blockers.is_empty());
     }
 }

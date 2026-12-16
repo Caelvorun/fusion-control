@@ -1,5 +1,6 @@
 use fusion_control::{
-    capabilities, feature, registered_capabilities, ProbeError, MAX_CONFIG_BYTES, SCHEMA_VERSION,
+    capabilities, feature, plan, registered_capabilities, ProbeError, MAX_CONFIG_BYTES,
+    SCHEMA_VERSION,
 };
 use serde_json::{json, Value};
 use std::io::{self, Read};
@@ -20,9 +21,20 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
             "runtime_state": "unknown",
         }));
     }
+    enum Target<'a> {
+        Capabilities,
+        Feature(&'a str),
+        Plan(&'a [String]),
+    }
     let target = match args {
-        [only] if only == "capabilities" => None,
-        [first, second, id] if first == "feature" && second == "get" => Some(id),
+        [only] if only == "capabilities" => Target::Capabilities,
+        [first, second, id] if first == "feature" && second == "get" => Target::Feature(id),
+        [first, rest @ ..] if first == "plan" => {
+            if rest.is_empty() {
+                return Err(ProbeError::InvalidCommand);
+            }
+            Target::Plan(rest)
+        }
         _ => return Err(ProbeError::InvalidCommand),
     };
     let mut data = Vec::new();
@@ -36,8 +48,12 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
         None
     };
     Ok(match target {
-        Some(id) => json!(feature(id, config)?),
-        None => json!(capabilities(config)?),
+        Target::Capabilities => json!(capabilities(config)?),
+        Target::Feature(id) => json!(feature(id, config)?),
+        Target::Plan(ids) => {
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            json!(plan(&ids, config)?)
+        }
     })
 }
 
