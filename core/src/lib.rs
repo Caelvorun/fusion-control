@@ -497,7 +497,9 @@ fn visit_plan_feature(
         return;
     }
     for dependency in feature.dependencies {
-        let Some(dep_feature) = FEATURES.iter().find(|candidate| candidate.id == *dependency)
+        let Some(dep_feature) = FEATURES
+            .iter()
+            .find(|candidate| candidate.id == *dependency)
         else {
             continue;
         };
@@ -551,7 +553,9 @@ pub fn plan(ids: &[&str], config: Option<&[u8]>) -> Result<Plan, ProbeError> {
                 continue;
             };
             for dependency in feature.dependencies {
-                let Some(dep_feature) = FEATURES.iter().find(|candidate| candidate.id == *dependency)
+                let Some(dep_feature) = FEATURES
+                    .iter()
+                    .find(|candidate| candidate.id == *dependency)
                 else {
                     continue;
                 };
