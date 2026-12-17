@@ -24,7 +24,8 @@ supported/enabled 可为 null（未知）；不允许将未知当成 false 或 t
 
 ## Commands
 
-P1 已实现 `status`、`capabilities` 和 `feature get ID`。后两项可用 `--config-stdin` 输入
+P1 已实现 `status`、`capabilities`、`feature get ID`、`plan ID` 和
+`root detect [EVIDENCE...]`。配置类命令可用 `--config-stdin` 输入
 调用方提供的纯文本 Kconfig（最多 1 MiB）；缺失或未观察到的值保持未知。
 `verification=config` 只表示提供的配置中有明确记录，不代表在当前设备上
 启用；此时 `enabled=null`。单次 CLI 调用使用 `request_id=null`。
@@ -36,8 +37,16 @@ Kconfig 前置条件不建模、不猜测）。当提供的配置启用某选项
 依赖无记录时保持未知、不报冲突，选项自身关闭时仍为 `unsupported`。
 `conflict` 是配置一致性结论，不代表运行时状态，`enabled` 仍为 `null`。
 `status` 仅报告 CLI 版本和注册表项数，不读取 stdin，不探测运行状态；
-`runtime_probe_performed=false`、`runtime_state=unknown`。其他命令尚未实现。可用 [P1 CLI 响应 JSON Schema](schemas/p1-cli-response.schema.json)
-校验这三个命令的成功与错误响应。该 Schema 不适用于未来的真机探测响应。
+`runtime_probe_performed=false`、`runtime_state=unknown`。
+`root detect [EVIDENCE...]` 不接受 stdin/配置（`--config-stdin` 会被拒绝），只对调用方
+提供的 `<framework>:<marker>` 不透明标记按固定 allowlist 分类：kernelsu、
+kernelsu-next、sukisu-nova、sukisu-ultra、resukisu、bakasu、kowsu-pro、magisk、apatch，
+每个框架 2-3 个抽象 marker。marker 是调用方断言，不是探测到的路径、包、进程或设备事实；
+输出 `kind=root_detection`、`runtime_probe_performed=false`，每个候选只标为
+`asserted` 或 `none`，从不声称 installed/active。多个框架被断言时 `ambiguous=true`；
+无标记时全部为 `none`；未知标记报 `unknown_evidence`，重复标记去重。其他命令尚未实现。
+可用 [P1 CLI 响应 JSON Schema](schemas/p1-cli-response.schema.json)
+校验 P1 离线命令的成功与错误响应。该 Schema 不适用于未来的真机探测响应。
 
 - status, capabilities, feature get ID, diagnostics, runtime status：只读。
 - plan PROFILE：生成不可隐式执行的变更计划，列出来源、目标、依赖、冲突、风险和需要重启的项目。

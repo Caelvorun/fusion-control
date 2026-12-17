@@ -1,6 +1,6 @@
 use fusion_control::{
-    capabilities, feature, plan, registered_capabilities, ProbeError, MAX_CONFIG_BYTES,
-    SCHEMA_VERSION,
+    capabilities, classify_root_evidence, feature, plan, registered_capabilities, ProbeError,
+    MAX_CONFIG_BYTES, SCHEMA_VERSION,
 };
 use serde_json::{json, Value};
 use std::io::{self, Read};
@@ -25,10 +25,17 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
         Capabilities,
         Feature(&'a str),
         Plan(&'a [String]),
+        RootDetect(&'a [String]),
     }
     let target = match args {
         [only] if only == "capabilities" => Target::Capabilities,
         [first, second, id] if first == "feature" && second == "get" => Target::Feature(id),
+        [first, second, rest @ ..] if first == "root" && second == "detect" => {
+            if read_config || rest.iter().any(|arg| arg == "--config-stdin") {
+                return Err(ProbeError::InvalidCommand);
+            }
+            Target::RootDetect(rest)
+        }
         [first, rest @ ..] if first == "plan" => {
             if rest.is_empty() {
                 return Err(ProbeError::InvalidCommand);
@@ -53,6 +60,10 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
         Target::Plan(ids) => {
             let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
             json!(plan(&ids, config)?)
+        }
+        Target::RootDetect(evidence) => {
+            let evidence: Vec<&str> = evidence.iter().map(String::as_str).collect();
+            json!(classify_root_evidence(&evidence)?)
         }
     })
 }
