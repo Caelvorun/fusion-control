@@ -733,9 +733,7 @@ fn root_modules_reports_issues_and_keeps_the_success_envelope() {
     ] {
         assert!(
             issues.iter().any(|issue| {
-                issue["field"] == field
-                    && issue["entry"].as_u64() == entry
-                    && issue["code"] == code
+                issue["field"] == field && issue["entry"].as_u64() == entry && issue["code"] == code
             }),
             "{field} {entry:?} {code}"
         );
@@ -763,21 +761,9 @@ fn root_modules_rejects_unknown_flags_missing_values_and_config_stdin() {
         &["root", "modules", "--module"][..],
         &["root", "modules", "--depends"][..],
         &["root", "modules", "--module", "--module", "a:enabled"][..],
-        &[
-            "--config-stdin",
-            "root",
-            "modules",
-            "--module",
-            "a:enabled",
-        ][..],
+        &["--config-stdin", "root", "modules", "--module", "a:enabled"][..],
         &["root", "modules", "--config-stdin"][..],
-        &[
-            "root",
-            "modules",
-            "--module",
-            "a:enabled",
-            "--config-stdin",
-        ][..],
+        &["root", "modules", "--module", "a:enabled", "--config-stdin"][..],
     ] {
         let (exit, reply) = invoke(args, b"");
         assert_eq!(exit, Some(2), "{args:?}");

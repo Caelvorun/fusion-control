@@ -1,8 +1,7 @@
 use fusion_control::{
     capabilities, classify_root_evidence, feature, plan, registered_capabilities,
     validate_root_grants, validate_root_modules, validate_root_profile, ProbeError,
-    RootProfileInput, MAX_CONFIG_BYTES,
-    SCHEMA_VERSION,
+    RootProfileInput, MAX_CONFIG_BYTES, SCHEMA_VERSION,
 };
 use serde_json::{json, Value};
 use std::io::{self, Read};
@@ -192,12 +191,10 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
             json!(validate_root_grants(&grants))
         }
         Target::RootModules(modules) => {
-            let module_specs: Vec<&str> =
-                modules.modules.iter().map(String::as_str).collect();
+            let module_specs: Vec<&str> = modules.modules.iter().map(String::as_str).collect();
             let dependency_specs: Vec<&str> =
                 modules.dependencies.iter().map(String::as_str).collect();
-            let conflict_specs: Vec<&str> =
-                modules.conflicts.iter().map(String::as_str).collect();
+            let conflict_specs: Vec<&str> = modules.conflicts.iter().map(String::as_str).collect();
             json!(validate_root_modules(
                 &module_specs,
                 &dependency_specs,

@@ -1506,8 +1506,7 @@ pub fn validate_root_modules(
             );
             continue;
         };
-        let (Some(module_state), Some(depends_on_state)) =
-            (state_of(module), state_of(depends_on))
+        let (Some(module_state), Some(depends_on_state)) = (state_of(module), state_of(depends_on))
         else {
             push_module_issue(
                 &mut issues,
@@ -1615,8 +1614,7 @@ pub fn validate_root_modules(
             );
             continue;
         };
-        let (Some(first_state), Some(second_state)) = (state_of(first), state_of(second))
-        else {
+        let (Some(first_state), Some(second_state)) = (state_of(first), state_of(second)) else {
             push_module_issue(
                 &mut issues,
                 "conflict",
@@ -2473,7 +2471,12 @@ mod tests {
     #[test]
     fn root_modules_valid_set_boot_order_and_counts() {
         let result = validate_root_modules(
-            &["zeta:enabled", "alpha:enabled", "mid:enabled", "off:disabled"],
+            &[
+                "zeta:enabled",
+                "alpha:enabled",
+                "mid:enabled",
+                "off:disabled",
+            ],
             &["zeta:alpha", "mid:alpha", "zeta:mid"],
             &["off:alpha"],
         );
@@ -2654,5 +2657,4 @@ mod tests {
         assert!(result.valid);
         assert_eq!(result.boot_order, ["alpha", "bravo", "delta"]);
     }
-
 }
