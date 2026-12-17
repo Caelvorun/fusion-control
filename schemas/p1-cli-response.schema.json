@@ -56,6 +56,9 @@
             },
             {
               "$ref": "#/$defs/root_profile_validation"
+            },
+            {
+              "$ref": "#/$defs/root_grants_validation"
             }
           ]
         }
@@ -819,6 +822,180 @@
           },
           "then": {
             "properties": {
+              "issues": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "issues": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "root_grant": {
+      "description": "Normalized caller-supplied grant entry. Subject is a bounded syntax identifier and scope is a fixed syntax allowlist label; neither maps to real device policy or probed objects.",
+      "type": "object",
+      "required": [
+        "subject",
+        "scope",
+        "decision"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "scope": {
+          "enum": [
+            "shell",
+            "filesystem",
+            "network",
+            "package",
+            "settings"
+          ]
+        },
+        "decision": {
+          "enum": [
+            "allow",
+            "deny"
+          ]
+        }
+      }
+    },
+    "root_grant_issue": {
+      "type": "object",
+      "required": [
+        "field",
+        "entry",
+        "code",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "enum": [
+            "grants",
+            "grant",
+            "subject",
+            "scope",
+            "decision"
+          ]
+        },
+        "entry": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "code": {
+          "enum": [
+            "empty_grants",
+            "too_many_grants",
+            "malformed_grant",
+            "invalid_subject",
+            "unknown_scope",
+            "invalid_decision",
+            "conflicting_decision"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "root_grant_counts": {
+      "type": "object",
+      "required": [
+        "total",
+        "allow",
+        "deny"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "allow": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "deny": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "root_grants_validation": {
+      "description": "Pure read-only validation of a caller-supplied grant list. No filesystem, process, network or device probing is performed, nothing is applied, and no device policy is claimed. Grants are normalized, deduplicated and sorted by subject then scope; counts describe the normalized echo.",
+      "type": "object",
+      "required": [
+        "kind",
+        "applied",
+        "runtime_probe_performed",
+        "valid",
+        "grants",
+        "counts",
+        "issues"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "root_grants_validation"
+        },
+        "applied": {
+          "const": false
+        },
+        "runtime_probe_performed": {
+          "const": false
+        },
+        "valid": {
+          "type": "boolean"
+        },
+        "grants": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/root_grant"
+          }
+        },
+        "counts": {
+          "$ref": "#/$defs/root_grant_counts"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/root_grant_issue"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "valid": {
+                "const": true
+              }
+            },
+            "required": [
+              "valid"
+            ]
+          },
+          "then": {
+            "properties": {
+              "grants": {
+                "minItems": 1
+              },
               "issues": {
                 "maxItems": 0
               }
