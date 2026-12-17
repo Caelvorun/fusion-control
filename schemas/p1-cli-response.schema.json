@@ -59,6 +59,9 @@
             },
             {
               "$ref": "#/$defs/root_grants_validation"
+            },
+            {
+              "$ref": "#/$defs/root_modules_validation"
             }
           ]
         }
@@ -994,6 +997,254 @@
           "then": {
             "properties": {
               "grants": {
+                "minItems": 1
+              },
+              "issues": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "issues": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "root_module": {
+      "description": "Normalized caller-supplied module descriptor. Id is a bounded syntax identifier and state is a fixed allowlist label; neither claims a module exists or is loaded anywhere.",
+      "type": "object",
+      "required": [
+        "id",
+        "state"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "state": {
+          "enum": [
+            "enabled",
+            "disabled"
+          ]
+        }
+      }
+    },
+    "root_module_dependency": {
+      "type": "object",
+      "required": [
+        "module",
+        "depends_on"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "module": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "depends_on": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        }
+      }
+    },
+    "root_module_conflict": {
+      "description": "Normalized unordered conflict pair; first sorts before second.",
+      "type": "object",
+      "required": [
+        "first",
+        "second"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "first": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "second": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        }
+      }
+    },
+    "root_module_issue": {
+      "type": "object",
+      "required": [
+        "field",
+        "entry",
+        "code",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "enum": [
+            "modules",
+            "module",
+            "id",
+            "state",
+            "dependencies",
+            "dependency",
+            "conflicts",
+            "conflict"
+          ]
+        },
+        "entry": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "code": {
+          "enum": [
+            "empty_modules",
+            "too_many_modules",
+            "malformed_module",
+            "invalid_id",
+            "invalid_state",
+            "conflicting_state",
+            "too_many_dependencies",
+            "malformed_dependency",
+            "unknown_module",
+            "self_dependency",
+            "disabled_dependency",
+            "dependency_cycle",
+            "too_many_conflicts",
+            "malformed_conflict",
+            "self_conflict",
+            "conflicting_modules"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "root_module_counts": {
+      "type": "object",
+      "required": [
+        "total",
+        "enabled",
+        "disabled"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "enabled": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "disabled": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "root_modules_validation": {
+      "description": "Pure read-only validation of caller-supplied module descriptors. No filesystem, process, network or device probing is performed, nothing is applied, and no module existence or loaded state is claimed. Modules, dependencies and conflicts are normalized, deduplicated and sorted; boot_order is the deterministic topological order of enabled modules and is empty on a dependency cycle or enabled-depends-on-disabled issue; counts describe the normalized echo.",
+      "type": "object",
+      "required": [
+        "kind",
+        "applied",
+        "runtime_probe_performed",
+        "valid",
+        "modules",
+        "dependencies",
+        "conflicts",
+        "boot_order",
+        "counts",
+        "issues"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "root_modules_validation"
+        },
+        "applied": {
+          "const": false
+        },
+        "runtime_probe_performed": {
+          "const": false
+        },
+        "valid": {
+          "type": "boolean"
+        },
+        "modules": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/root_module"
+          }
+        },
+        "dependencies": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/root_module_dependency"
+          }
+        },
+        "conflicts": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/root_module_conflict"
+          }
+        },
+        "boot_order": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          }
+        },
+        "counts": {
+          "$ref": "#/$defs/root_module_counts"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/root_module_issue"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "valid": {
+                "const": true
+              }
+            },
+            "required": [
+              "valid"
+            ]
+          },
+          "then": {
+            "properties": {
+              "modules": {
                 "minItems": 1
               },
               "issues": {

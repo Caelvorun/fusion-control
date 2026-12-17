@@ -1,6 +1,7 @@
 use fusion_control::{
     capabilities, classify_root_evidence, feature, plan, registered_capabilities,
-    validate_root_grants, validate_root_profile, ProbeError, RootProfileInput, MAX_CONFIG_BYTES,
+    validate_root_grants, validate_root_modules, validate_root_profile, ProbeError,
+    RootProfileInput, MAX_CONFIG_BYTES,
     SCHEMA_VERSION,
 };
 use serde_json::{json, Value};
@@ -67,6 +68,34 @@ fn parse_root_grants_args(args: &[String]) -> Result<RootGrantsArgs, ProbeError>
     Ok(parsed)
 }
 
+#[derive(Default)]
+struct RootModulesArgs {
+    modules: Vec<String>,
+    dependencies: Vec<String>,
+    conflicts: Vec<String>,
+}
+
+fn parse_root_modules_args(args: &[String]) -> Result<RootModulesArgs, ProbeError> {
+    let mut parsed = RootModulesArgs::default();
+    let mut iter = args.iter();
+    while let Some(flag) = iter.next() {
+        let slot = match flag.as_str() {
+            "--module" => &mut parsed.modules,
+            "--depends" => &mut parsed.dependencies,
+            "--conflicts" => &mut parsed.conflicts,
+            _ => return Err(ProbeError::InvalidCommand),
+        };
+        let Some(value) = iter.next() else {
+            return Err(ProbeError::InvalidCommand);
+        };
+        if value.starts_with("--") {
+            return Err(ProbeError::InvalidCommand);
+        }
+        slot.push(value.clone());
+    }
+    Ok(parsed)
+}
+
 fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
     let (read_config, args) = if args.first().is_some_and(|arg| arg == "--config-stdin") {
         (true, &args[1..])
@@ -89,6 +118,7 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
         RootDetect(&'a [String]),
         RootProfile(RootProfileArgs),
         RootGrants(RootGrantsArgs),
+        RootModules(RootModulesArgs),
     }
     let target = match args {
         [only] if only == "capabilities" => Target::Capabilities,
@@ -110,6 +140,12 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
                 return Err(ProbeError::InvalidCommand);
             }
             Target::RootGrants(parse_root_grants_args(rest)?)
+        }
+        [first, second, rest @ ..] if first == "root" && second == "modules" => {
+            if read_config || rest.iter().any(|arg| arg == "--config-stdin") {
+                return Err(ProbeError::InvalidCommand);
+            }
+            Target::RootModules(parse_root_modules_args(rest)?)
         }
         [first, rest @ ..] if first == "plan" => {
             if rest.is_empty() {
@@ -154,6 +190,19 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
         Target::RootGrants(grants) => {
             let grants: Vec<&str> = grants.grants.iter().map(String::as_str).collect();
             json!(validate_root_grants(&grants))
+        }
+        Target::RootModules(modules) => {
+            let module_specs: Vec<&str> =
+                modules.modules.iter().map(String::as_str).collect();
+            let dependency_specs: Vec<&str> =
+                modules.dependencies.iter().map(String::as_str).collect();
+            let conflict_specs: Vec<&str> =
+                modules.conflicts.iter().map(String::as_str).collect();
+            json!(validate_root_modules(
+                &module_specs,
+                &dependency_specs,
+                &conflict_specs
+            ))
         }
     })
 }

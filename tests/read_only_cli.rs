@@ -642,3 +642,147 @@ fn root_grants_rejects_unknown_flags_missing_values_and_config_stdin() {
         assert!(reply.get("result").is_none(), "{args:?}");
     }
 }
+
+#[test]
+fn root_modules_validates_boot_order_and_counts_without_applying() {
+    let (exit, reply) = invoke(
+        &[
+            "root",
+            "modules",
+            "--module",
+            "zeta:enabled",
+            "--module",
+            "alpha:enabled",
+            "--module",
+            "off:disabled",
+            "--module",
+            "zeta:enabled",
+            "--depends",
+            "zeta:alpha",
+            "--conflicts",
+            "off:alpha",
+        ],
+        b"",
+    );
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    let result = &reply["result"];
+    assert_eq!(result["kind"], "root_modules_validation");
+    assert_eq!(result["applied"], false);
+    assert_eq!(result["runtime_probe_performed"], false);
+    assert_eq!(result["valid"], true);
+    assert_eq!(result["issues"], serde_json::json!([]));
+    assert_eq!(
+        result["modules"],
+        serde_json::json!([
+            {"id": "alpha", "state": "enabled"},
+            {"id": "off", "state": "disabled"},
+            {"id": "zeta", "state": "enabled"},
+        ])
+    );
+    assert_eq!(
+        result["dependencies"],
+        serde_json::json!([{"module": "zeta", "depends_on": "alpha"}])
+    );
+    assert_eq!(
+        result["conflicts"],
+        serde_json::json!([{"first": "alpha", "second": "off"}])
+    );
+    assert_eq!(result["boot_order"], serde_json::json!(["alpha", "zeta"]));
+    assert_eq!(
+        result["counts"],
+        serde_json::json!({"total": 3, "enabled": 2, "disabled": 1})
+    );
+}
+
+#[test]
+fn root_modules_reports_issues_and_keeps_the_success_envelope() {
+    let (exit, reply) = invoke(
+        &[
+            "root",
+            "modules",
+            "--module",
+            "a:enabled",
+            "--module",
+            "a:disabled",
+            "--module",
+            "b:disabled",
+            "--depends",
+            "a:b",
+            "--depends",
+            "a:ghost",
+            "--conflicts",
+            "a:a",
+        ],
+        b"",
+    );
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    let result = &reply["result"];
+    assert_eq!(result["kind"], "root_modules_validation");
+    assert_eq!(result["applied"], false);
+    assert_eq!(result["runtime_probe_performed"], false);
+    assert_eq!(result["valid"], false);
+    assert_eq!(result["boot_order"], serde_json::json!([]));
+    let issues = result["issues"].as_array().unwrap();
+    for (field, entry, code) in [
+        ("state", Some(1u64), "conflicting_state"),
+        ("dependency", Some(0), "disabled_dependency"),
+        ("dependency", Some(1), "unknown_module"),
+        ("conflict", Some(0), "self_conflict"),
+    ] {
+        assert!(
+            issues.iter().any(|issue| {
+                issue["field"] == field
+                    && issue["entry"].as_u64() == entry
+                    && issue["code"] == code
+            }),
+            "{field} {entry:?} {code}"
+        );
+    }
+
+    let (exit, reply) = invoke(&["root", "modules"], b"");
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["result"]["valid"], false);
+    assert_eq!(
+        reply["result"]["issues"][0],
+        serde_json::json!({
+            "field": "modules",
+            "entry": null,
+            "code": "empty_modules",
+            "message": "At least one module is required.",
+        })
+    );
+}
+
+#[test]
+fn root_modules_rejects_unknown_flags_missing_values_and_config_stdin() {
+    for args in [
+        &["root", "modules", "--unknown", "x"][..],
+        &["root", "modules", "--module"][..],
+        &["root", "modules", "--depends"][..],
+        &["root", "modules", "--module", "--module", "a:enabled"][..],
+        &[
+            "--config-stdin",
+            "root",
+            "modules",
+            "--module",
+            "a:enabled",
+        ][..],
+        &["root", "modules", "--config-stdin"][..],
+        &[
+            "root",
+            "modules",
+            "--module",
+            "a:enabled",
+            "--config-stdin",
+        ][..],
+    ] {
+        let (exit, reply) = invoke(args, b"");
+        assert_eq!(exit, Some(2), "{args:?}");
+        assert_eq!(reply["ok"], false, "{args:?}");
+        assert_eq!(reply["error"]["code"], "invalid_command", "{args:?}");
+        assert!(reply.get("result").is_none(), "{args:?}");
+    }
+}
