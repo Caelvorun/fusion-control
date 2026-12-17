@@ -502,3 +502,143 @@ fn root_profile_rejects_unknown_flags_missing_values_and_config_stdin() {
         assert!(reply.get("result").is_none(), "{args:?}");
     }
 }
+
+#[test]
+fn root_grants_validates_sorts_deduplicates_and_counts_without_applying() {
+    let (exit, reply) = invoke(
+        &[
+            "root",
+            "grants",
+            "--grant",
+            "zeta:shell:allow",
+            "--grant",
+            "alpha:network:deny",
+            "--grant",
+            "alpha:filesystem:allow",
+            "--grant",
+            "zeta:shell:allow",
+        ],
+        b"",
+    );
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    let result = &reply["result"];
+    assert_eq!(result["kind"], "root_grants_validation");
+    assert_eq!(result["applied"], false);
+    assert_eq!(result["runtime_probe_performed"], false);
+    assert_eq!(result["valid"], true);
+    assert_eq!(result["issues"], serde_json::json!([]));
+    assert_eq!(
+        result["grants"],
+        serde_json::json!([
+            {"subject": "alpha", "scope": "filesystem", "decision": "allow"},
+            {"subject": "alpha", "scope": "network", "decision": "deny"},
+            {"subject": "zeta", "scope": "shell", "decision": "allow"},
+        ])
+    );
+    assert_eq!(
+        result["counts"],
+        serde_json::json!({"total": 3, "allow": 2, "deny": 1})
+    );
+}
+
+#[test]
+fn root_grants_reports_entry_issues_and_keeps_the_success_envelope() {
+    let (exit, reply) = invoke(
+        &[
+            "root",
+            "grants",
+            "--grant",
+            "app:shell:allow",
+            "--grant",
+            "app:shell:deny",
+            "--grant",
+            "app:kernel:allow",
+            "--grant",
+            "app:network:grant",
+            "--grant",
+            "bad subject:shell:allow",
+            "--grant",
+            "app:shell",
+        ],
+        b"",
+    );
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    let result = &reply["result"];
+    assert_eq!(result["kind"], "root_grants_validation");
+    assert_eq!(result["applied"], false);
+    assert_eq!(result["runtime_probe_performed"], false);
+    assert_eq!(result["valid"], false);
+    assert_eq!(
+        result["grants"],
+        serde_json::json!([
+            {"subject": "app", "scope": "shell", "decision": "allow"}
+        ])
+    );
+    assert_eq!(
+        result["counts"],
+        serde_json::json!({"total": 1, "allow": 1, "deny": 0})
+    );
+    let issues = result["issues"].as_array().unwrap();
+    for (entry, field, code) in [
+        (1u64, "decision", "conflicting_decision"),
+        (2, "scope", "unknown_scope"),
+        (3, "decision", "invalid_decision"),
+        (4, "subject", "invalid_subject"),
+        (5, "grant", "malformed_grant"),
+    ] {
+        assert!(
+            issues.iter().any(|issue| {
+                issue["entry"].as_u64() == Some(entry)
+                    && issue["field"] == field
+                    && issue["code"] == code
+            }),
+            "{entry} {field} {code}"
+        );
+    }
+
+    let (exit, reply) = invoke(&["root", "grants"], b"");
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["result"]["valid"], false);
+    assert_eq!(
+        reply["result"]["issues"][0],
+        serde_json::json!({
+            "field": "grants",
+            "entry": null,
+            "code": "empty_grants",
+            "message": "At least one grant is required.",
+        })
+    );
+}
+
+#[test]
+fn root_grants_rejects_unknown_flags_missing_values_and_config_stdin() {
+    for args in [
+        &["root", "grants", "--unknown", "x"][..],
+        &["root", "grants", "--grant"][..],
+        &["root", "grants", "--grant", "--grant", "app:shell:allow"][..],
+        &[
+            "--config-stdin",
+            "root",
+            "grants",
+            "--grant",
+            "app:shell:allow",
+        ][..],
+        &["root", "grants", "--config-stdin"][..],
+        &[
+            "root",
+            "grants",
+            "--grant",
+            "app:shell:allow",
+            "--config-stdin",
+        ][..],
+    ] {
+        let (exit, reply) = invoke(args, b"");
+        assert_eq!(exit, Some(2), "{args:?}");
+        assert_eq!(reply["ok"], false, "{args:?}");
+        assert_eq!(reply["error"]["code"], "invalid_command", "{args:?}");
+        assert!(reply.get("result").is_none(), "{args:?}");
+    }
+}

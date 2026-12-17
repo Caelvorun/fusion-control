@@ -58,6 +58,14 @@ class SchemaContractTest(unittest.TestCase):
               "--capabilities", "CAP_NOT_REAL,CAP_NET_RAW",
               "--selinux-context", "u:r:su:s99",
               "--framework", "unknown"], b""),
+            (["root", "grants",
+              "--grant", "app:shell:allow",
+              "--grant", "app:network:deny",
+              "--grant", "app:shell:allow"], b""),
+            (["root", "grants",
+              "--grant", "app:shell:allow",
+              "--grant", "app:shell:deny"], b""),
+            (["root", "grants"], b""),
         ]:
             with self.subTest(args=args):
                 p, response = invoke(args, data)
@@ -81,6 +89,11 @@ class SchemaContractTest(unittest.TestCase):
             (["root", "profile", "--unknown", "x"], b"", "invalid_command"),
             (["root", "profile", "--uid"], b"", "invalid_command"),
             (["--config-stdin", "root", "profile", "--uid", "0"], b"", "invalid_command"),
+            (["root", "grants", "--unknown", "x"], b"", "invalid_command"),
+            (["root", "grants", "--grant"], b"", "invalid_command"),
+            (["root", "grants", "--grant", "--grant", "app:shell:allow"], b"", "invalid_command"),
+            (["--config-stdin", "root", "grants", "--grant", "app:shell:allow"], b"", "invalid_command"),
+            (["root", "grants", "--grant", "app:shell:allow", "--config-stdin"], b"", "invalid_command"),
         ]:
             with self.subTest(code=code):
                 p, response = invoke(args, data)
@@ -181,6 +194,58 @@ class SchemaContractTest(unittest.TestCase):
             with self.subTest(tampered_field=field):
                 changed = copy.deepcopy(valid)
                 changed["result"]["profile"][field] = value
+                self.assertFalse(VALIDATOR.is_valid(changed))
+
+    def test_root_grants_rejects_apply_runtime_and_invalid_claims(self):
+        valid_args = [
+            "root", "grants",
+            "--grant", "app:shell:allow",
+            "--grant", "app:network:deny",
+            "--grant", "app:shell:allow",
+        ]
+        invalid_args = [
+            "root", "grants",
+            "--grant", "app:shell:allow",
+            "--grant", "app:shell:deny",
+            "--grant", "app:kernel:allow",
+            "--grant", "bad subject:shell:allow",
+        ]
+        _, valid = invoke(valid_args)
+        _, invalid = invoke(invalid_args)
+        for response in (valid, invalid):
+            self.assertTrue(response["ok"])
+            VALIDATOR.validate(response)
+        for field, value in [("applied", True),
+                             ("runtime_probe_performed", True)]:
+            with self.subTest(field=field):
+                changed = copy.deepcopy(valid)
+                changed["result"][field] = value
+                self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["valid"] = False
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(invalid)
+        changed["result"]["valid"] = True
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["issues"].append({
+            "field": "grants",
+            "entry": None,
+            "code": "empty_grants",
+            "message": "tampered",
+        })
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        for field, value in [("total", -1), ("allow", -1), ("deny", -1)]:
+            with self.subTest(tampered_count=field):
+                changed = copy.deepcopy(valid)
+                changed["result"]["counts"][field] = value
+                self.assertFalse(VALIDATOR.is_valid(changed))
+        for field, value in [("subject", "bad subject"),
+                             ("scope", "kernel"),
+                             ("decision", "grant")]:
+            with self.subTest(tampered_grant=field):
+                changed = copy.deepcopy(valid)
+                changed["result"]["grants"][0][field] = value
                 self.assertFalse(VALIDATOR.is_valid(changed))
 
     def test_rejects_false_runtime_and_mixed_envelopes(self):

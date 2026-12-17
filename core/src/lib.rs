@@ -275,7 +275,7 @@ impl ProbeError {
             Self::UnknownFeature => "The feature ID is not in this registry.",
             Self::UnknownEvidence => "An evidence token is not in the root detection allowlist.",
             Self::InvalidCommand => {
-                "Use status, capabilities, feature get ID, plan ID, root detect [EVIDENCE...] or root profile [--uid N] [--gid N] [--groups LIST] [--capabilities LIST] [--selinux-context CTX] [--framework ID]. Config queries accept --config-stdin."
+                "Use status, capabilities, feature get ID, plan ID, root detect [EVIDENCE...], root profile [--uid N] [--gid N] [--groups LIST] [--capabilities LIST] [--selinux-context CTX] [--framework ID] or root grants [--grant SUBJECT:SCOPE:DECISION]... . Config queries accept --config-stdin."
             }
         }
     }
@@ -1062,6 +1062,225 @@ pub fn validate_root_profile(input: &RootProfileInput<'_>) -> RootProfileValidat
     }
 }
 
+/// Maximum number of caller-supplied grant entries accepted in one request.
+pub const MAX_ROOT_GRANTS: usize = 128;
+
+/// Maximum length in bytes of a normalized grant subject identifier.
+pub const MAX_ROOT_GRANT_SUBJECT_LEN: usize = 64;
+
+/// Fixed syntax allowlist for grant scopes. These labels are validation tokens
+/// only and do not claim any mapping to a real device or root policy.
+const ROOT_GRANT_SCOPES: [&str; 5] = ["shell", "filesystem", "network", "package", "settings"];
+
+/// Fixed decision allowlist for grant entries.
+const ROOT_GRANT_DECISIONS: [&str; 2] = ["allow", "deny"];
+
+#[derive(Debug, Serialize)]
+pub struct RootGrantIssue {
+    pub field: &'static str,
+    /// Index of the offending grant entry, or `None` for list-level issues.
+    pub entry: Option<usize>,
+    pub code: &'static str,
+    pub message: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootGrantEcho {
+    pub subject: String,
+    pub scope: &'static str,
+    pub decision: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootGrantCounts {
+    pub total: usize,
+    pub allow: usize,
+    pub deny: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootGrantsValidation {
+    pub kind: &'static str,
+    pub applied: bool,
+    pub runtime_probe_performed: bool,
+    pub valid: bool,
+    pub grants: Vec<RootGrantEcho>,
+    pub counts: RootGrantCounts,
+    pub issues: Vec<RootGrantIssue>,
+}
+
+fn push_grant_issue(
+    issues: &mut Vec<RootGrantIssue>,
+    field: &'static str,
+    entry: Option<usize>,
+    code: &'static str,
+    message: &'static str,
+) {
+    issues.push(RootGrantIssue {
+        field,
+        entry,
+        code,
+        message,
+    });
+}
+
+/// A subject is a bounded ASCII identifier. It is syntax only and is never
+/// interpreted as a package name, user name, path or device object.
+fn valid_root_grant_subject(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_ROOT_GRANT_SUBJECT_LEN
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn canonical_root_grant_scope(value: &str) -> Option<&'static str> {
+    ROOT_GRANT_SCOPES
+        .iter()
+        .copied()
+        .find(|scope| *scope == value)
+}
+
+fn canonical_root_grant_decision(value: &str) -> Option<&'static str> {
+    ROOT_GRANT_DECISIONS
+        .iter()
+        .copied()
+        .find(|decision| *decision == value)
+}
+
+/// Validates a caller-supplied list of `subject:scope:decision` grant specs.
+/// This is pure syntax and allowlist validation: it performs no filesystem,
+/// process, network or device probing, applies nothing, and does not claim
+/// that any scope maps to real device policy. Output is sorted by subject then
+/// scope, and identical `(subject, scope, decision)` entries are deduplicated.
+pub fn validate_root_grants(grants: &[&str]) -> RootGrantsValidation {
+    let mut issues = Vec::new();
+    if grants.is_empty() {
+        push_grant_issue(
+            &mut issues,
+            "grants",
+            None,
+            "empty_grants",
+            "At least one grant is required.",
+        );
+    }
+    if grants.len() > MAX_ROOT_GRANTS {
+        push_grant_issue(
+            &mut issues,
+            "grants",
+            None,
+            "too_many_grants",
+            "At most 128 grants are accepted.",
+        );
+    }
+    let mut normalized: Vec<RootGrantEcho> = Vec::new();
+    for (index, raw) in grants.iter().enumerate() {
+        let mut segments = raw.split(':');
+        let (Some(subject), Some(scope_raw), Some(decision_raw), None) = (
+            segments.next(),
+            segments.next(),
+            segments.next(),
+            segments.next(),
+        ) else {
+            push_grant_issue(
+                &mut issues,
+                "grant",
+                Some(index),
+                "malformed_grant",
+                "Grant must be subject:scope:decision.",
+            );
+            continue;
+        };
+        let subject_ok = valid_root_grant_subject(subject);
+        if !subject_ok {
+            push_grant_issue(
+                &mut issues,
+                "subject",
+                Some(index),
+                "invalid_subject",
+                "Subject must be 1-64 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit.",
+            );
+        }
+        let scope = canonical_root_grant_scope(scope_raw);
+        if scope.is_none() {
+            push_grant_issue(
+                &mut issues,
+                "scope",
+                Some(index),
+                "unknown_scope",
+                "Scope must be shell, filesystem, network, package or settings.",
+            );
+        }
+        let decision = canonical_root_grant_decision(decision_raw);
+        if decision.is_none() {
+            push_grant_issue(
+                &mut issues,
+                "decision",
+                Some(index),
+                "invalid_decision",
+                "Decision must be allow or deny.",
+            );
+        }
+        let (Some(scope), Some(decision)) = (scope, decision) else {
+            continue;
+        };
+        if !subject_ok {
+            continue;
+        }
+        if let Some(existing) = normalized
+            .iter()
+            .find(|grant| grant.subject.as_str() == subject && grant.scope == scope)
+        {
+            if existing.decision != decision {
+                push_grant_issue(
+                    &mut issues,
+                    "decision",
+                    Some(index),
+                    "conflicting_decision",
+                    "Conflicting decisions for the same subject and scope.",
+                );
+            }
+        } else {
+            normalized.push(RootGrantEcho {
+                subject: subject.to_owned(),
+                scope,
+                decision,
+            });
+        }
+    }
+    normalized.sort_by(|left, right| {
+        left.subject
+            .cmp(&right.subject)
+            .then_with(|| left.scope.cmp(right.scope))
+    });
+    let allow = normalized
+        .iter()
+        .filter(|grant| grant.decision == "allow")
+        .count();
+    let deny = normalized
+        .iter()
+        .filter(|grant| grant.decision == "deny")
+        .count();
+    let valid = issues.is_empty();
+    RootGrantsValidation {
+        kind: "root_grants_validation",
+        applied: false,
+        runtime_probe_performed: false,
+        valid,
+        counts: RootGrantCounts {
+            total: normalized.len(),
+            allow,
+            deny,
+        },
+        grants: normalized,
+        issues,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1649,5 +1868,162 @@ mod tests {
         assert_eq!(result.issues.len(), 1);
         assert_eq!(result.issues[0].field, "groups");
         assert_eq!(result.issues[0].code, "too_many_groups");
+    }
+
+    #[test]
+    fn root_grants_valid_list_is_sorted_and_counted_without_applying() {
+        let result = validate_root_grants(&[
+            "zeta:shell:allow",
+            "alpha:network:deny",
+            "alpha:filesystem:allow",
+        ]);
+        assert!(result.valid);
+        assert!(result.issues.is_empty());
+        assert_eq!(result.kind, "root_grants_validation");
+        assert!(!result.applied);
+        assert!(!result.runtime_probe_performed);
+        let echo: Vec<_> = result
+            .grants
+            .iter()
+            .map(|grant| (grant.subject.as_str(), grant.scope, grant.decision))
+            .collect();
+        assert_eq!(
+            echo,
+            [
+                ("alpha", "filesystem", "allow"),
+                ("alpha", "network", "deny"),
+                ("zeta", "shell", "allow"),
+            ]
+        );
+        assert_eq!(result.counts.total, 3);
+        assert_eq!(result.counts.allow, 2);
+        assert_eq!(result.counts.deny, 1);
+    }
+
+    #[test]
+    fn root_grants_deduplicates_same_decision() {
+        let result = validate_root_grants(&[
+            "app:shell:allow",
+            "app:shell:allow",
+            "app:network:deny",
+            "app:network:deny",
+        ]);
+        assert!(result.valid);
+        assert!(result.issues.is_empty());
+        assert_eq!(result.grants.len(), 2);
+        assert_eq!(result.counts.total, 2);
+        assert_eq!(result.counts.allow, 1);
+        assert_eq!(result.counts.deny, 1);
+    }
+
+    #[test]
+    fn root_grants_reports_conflicting_duplicate_without_last_wins() {
+        let result =
+            validate_root_grants(&["app:shell:allow", "app:shell:deny", "app:network:deny"]);
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "decision");
+        assert_eq!(result.issues[0].entry, Some(1));
+        assert_eq!(result.issues[0].code, "conflicting_decision");
+        let shell = result
+            .grants
+            .iter()
+            .find(|grant| grant.subject == "app" && grant.scope == "shell")
+            .unwrap();
+        assert_eq!(shell.decision, "allow");
+        assert_eq!(result.grants.len(), 2);
+        assert_eq!(result.counts.allow, 1);
+        assert_eq!(result.counts.deny, 1);
+    }
+
+    #[test]
+    fn root_grants_rejects_unknown_scope() {
+        let result = validate_root_grants(&["app:kernel:allow"]);
+        assert!(!result.valid);
+        assert!(result.grants.is_empty());
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "scope");
+        assert_eq!(result.issues[0].entry, Some(0));
+        assert_eq!(result.issues[0].code, "unknown_scope");
+    }
+
+    #[test]
+    fn root_grants_rejects_invalid_decision() {
+        let result = validate_root_grants(&["app:shell:grant"]);
+        assert!(!result.valid);
+        assert!(result.grants.is_empty());
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "decision");
+        assert_eq!(result.issues[0].code, "invalid_decision");
+    }
+
+    #[test]
+    fn root_grants_rejects_malformed_subject() {
+        for subject in [
+            "",
+            "-leading",
+            "has space",
+            "tab\tname",
+            "slash/name",
+            "unicod\u{e9}",
+        ] {
+            let raw = format!("{subject}:shell:allow");
+            let result = validate_root_grants(&[raw.as_str()]);
+            assert!(!result.valid, "{subject:?}");
+            assert!(result.grants.is_empty(), "{subject:?}");
+            assert_eq!(result.issues.len(), 1, "{subject:?}");
+            assert_eq!(result.issues[0].field, "subject", "{subject:?}");
+            assert_eq!(result.issues[0].code, "invalid_subject", "{subject:?}");
+        }
+        let too_long = "a".repeat(MAX_ROOT_GRANT_SUBJECT_LEN + 1);
+        let raw = format!("{too_long}:shell:allow");
+        let result = validate_root_grants(&[raw.as_str()]);
+        assert!(!result.valid);
+        assert_eq!(result.issues[0].code, "invalid_subject");
+    }
+
+    #[test]
+    fn root_grants_rejects_malformed_entry_shape() {
+        for raw in ["", "app", "app:shell", "app:shell:allow:extra"] {
+            let result = validate_root_grants(&[raw]);
+            assert!(!result.valid, "{raw:?}");
+            assert_eq!(result.issues[0].field, "grant", "{raw:?}");
+            assert_eq!(result.issues[0].entry, Some(0), "{raw:?}");
+            assert_eq!(result.issues[0].code, "malformed_grant", "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn root_grants_rejects_empty_list() {
+        let result = validate_root_grants(&[]);
+        assert!(!result.valid);
+        assert!(result.grants.is_empty());
+        assert_eq!(result.counts.total, 0);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "grants");
+        assert_eq!(result.issues[0].entry, None);
+        assert_eq!(result.issues[0].code, "empty_grants");
+    }
+
+    #[test]
+    fn root_grants_accepts_cap_and_rejects_over_cap() {
+        let owned: Vec<String> = (0..MAX_ROOT_GRANTS)
+            .map(|index| format!("subject{index}:shell:allow"))
+            .collect();
+        let specs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let result = validate_root_grants(&specs);
+        assert!(result.valid);
+        assert_eq!(result.counts.total, MAX_ROOT_GRANTS);
+
+        let extra = format!("subject{MAX_ROOT_GRANTS}:shell:allow");
+        let mut over = specs;
+        over.push(extra.as_str());
+        let result = validate_root_grants(&over);
+        assert!(!result.valid);
+        assert_eq!(result.counts.total, MAX_ROOT_GRANTS + 1);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "grants");
+        assert_eq!(result.issues[0].entry, None);
+        assert_eq!(result.issues[0].code, "too_many_grants");
     }
 }

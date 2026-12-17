@@ -25,7 +25,7 @@ supported/enabled 可为 null（未知）；不允许将未知当成 false 或 t
 ## Commands
 
 P1 已实现 `status`、`capabilities`、`feature get ID`、`plan ID`、
-`root detect [EVIDENCE...]` 和 `root profile`。配置类命令可用 `--config-stdin` 输入
+`root detect [EVIDENCE...]`、`root profile` 和 `root grants`。配置类命令可用 `--config-stdin` 输入
 调用方提供的纯文本 Kconfig（最多 1 MiB）；缺失或未观察到的值保持未知。
 `verification=config` 只表示提供的配置中有明确记录，不代表在当前设备上
 启用；此时 `enabled=null`。单次 CLI 调用使用 `request_id=null`。
@@ -55,6 +55,17 @@ SELinux context 须匹配 `u:r:<type>:s0[-s15][:c...]` 且不含空白、控制�
 framework 须为上述九个 ID 之一。无效字段产生字段级 `issues` 且 `valid=false`，
 成功信封仍为 `ok=true`；未知参数、缺值、重复参数与 `--config-stdin` 报 `invalid_command`。
 校验通过不代表任何设备上存在、授权或激活对应 UID、组、能力、SELinux 类型或框架。
+`root grants [--grant SUBJECT:SCOPE:DECISION]...` 同样不接受 stdin/配置（`--config-stdin` 被拒绝），
+只对调用方提供的授权列表做纯语法与固定 allowlist 校验，不探测文件、进程、网络或设备，不应用任何授权，
+也不声称这些 scope 对应任何真实设备策略：输出 `kind=root_grants_validation`、`applied=false`、
+`runtime_probe_performed=false`，回显按 subject 再按 scope 排序、同决策去重后的 grants 以及
+`counts`（total/allow/deny，基于归一化回显）。subject 为 1-64 字节 ASCII 标识符，首字符为字母或数字，
+其余仅允许 ASCII 字母、数字、`.`、`_`、`-`（禁止空白、控制字符及其他符号）；scope 仅允许
+`shell`、`filesystem`、`network`、`package`、`settings`；decision 仅允许 `allow` 或 `deny`；
+至少 1 条、最多 128 条输入。相同 `(subject, scope)` 不同 decision 报冲突而不采用 last-wins。
+无效字段/条目产生字段级或条目级 `issues`（含 `entry` 索引或 null）且 `valid=false`，
+成功信封仍为 `ok=true`；未知参数、缺失 `--grant` 值、`--grant` 后紧跟另一 `--` 开头参数
+与 `--config-stdin` 报 `invalid_command`。
 其他命令尚未实现。
 可用 [P1 CLI 响应 JSON Schema](schemas/p1-cli-response.schema.json)
 校验 P1 离线命令的成功与错误响应。该 Schema 不适用于未来的真机探测响应。
