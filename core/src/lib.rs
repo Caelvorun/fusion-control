@@ -1070,13 +1070,7 @@ pub const MAX_ROOT_GRANT_SUBJECT_LEN: usize = 64;
 
 /// Fixed syntax allowlist for grant scopes. These labels are validation tokens
 /// only and do not claim any mapping to a real device or root policy.
-const ROOT_GRANT_SCOPES: [&str; 5] = [
-    "shell",
-    "filesystem",
-    "network",
-    "package",
-    "settings",
-];
+const ROOT_GRANT_SCOPES: [&str; 5] = ["shell", "filesystem", "network", "package", "settings"];
 
 /// Fixed decision allowlist for grant entries.
 const ROOT_GRANT_DECISIONS: [&str; 2] = ["allow", "deny"];
@@ -1924,11 +1918,8 @@ mod tests {
 
     #[test]
     fn root_grants_reports_conflicting_duplicate_without_last_wins() {
-        let result = validate_root_grants(&[
-            "app:shell:allow",
-            "app:shell:deny",
-            "app:network:deny",
-        ]);
+        let result =
+            validate_root_grants(&["app:shell:allow", "app:shell:deny", "app:network:deny"]);
         assert!(!result.valid);
         assert_eq!(result.issues.len(), 1);
         assert_eq!(result.issues[0].field, "decision");

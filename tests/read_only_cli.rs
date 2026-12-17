@@ -619,9 +619,21 @@ fn root_grants_rejects_unknown_flags_missing_values_and_config_stdin() {
         &["root", "grants", "--unknown", "x"][..],
         &["root", "grants", "--grant"][..],
         &["root", "grants", "--grant", "--grant", "app:shell:allow"][..],
-        &["--config-stdin", "root", "grants", "--grant", "app:shell:allow"][..],
+        &[
+            "--config-stdin",
+            "root",
+            "grants",
+            "--grant",
+            "app:shell:allow",
+        ][..],
         &["root", "grants", "--config-stdin"][..],
-        &["root", "grants", "--grant", "app:shell:allow", "--config-stdin"][..],
+        &[
+            "root",
+            "grants",
+            "--grant",
+            "app:shell:allow",
+            "--config-stdin",
+        ][..],
     ] {
         let (exit, reply) = invoke(args, b"");
         assert_eq!(exit, Some(2), "{args:?}");
