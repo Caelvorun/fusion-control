@@ -1281,6 +1281,447 @@ pub fn validate_root_grants(grants: &[&str]) -> RootGrantsValidation {
     }
 }
 
+pub const MAX_ROOT_MODULES: usize = 128;
+pub const MAX_ROOT_MODULE_ID_LEN: usize = 64;
+pub const MAX_ROOT_MODULE_EDGES: usize = 512;
+
+const ROOT_MODULE_STATES: [&str; 2] = ["enabled", "disabled"];
+
+#[derive(Debug, Serialize)]
+pub struct RootModuleIssue {
+    pub field: &'static str,
+    /// Index of the offending entry within its own spec list, or `None`
+    /// for list-level issues.
+    pub entry: Option<usize>,
+    pub code: &'static str,
+    pub message: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootModuleEcho {
+    pub id: String,
+    pub state: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootModuleDependencyEcho {
+    pub module: String,
+    pub depends_on: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootModuleConflictEcho {
+    pub first: String,
+    pub second: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootModuleCounts {
+    pub total: usize,
+    pub enabled: usize,
+    pub disabled: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootModulesValidation {
+    pub kind: &'static str,
+    pub applied: bool,
+    pub runtime_probe_performed: bool,
+    pub valid: bool,
+    pub modules: Vec<RootModuleEcho>,
+    pub dependencies: Vec<RootModuleDependencyEcho>,
+    pub conflicts: Vec<RootModuleConflictEcho>,
+    pub boot_order: Vec<String>,
+    pub counts: RootModuleCounts,
+    pub issues: Vec<RootModuleIssue>,
+}
+
+fn push_module_issue(
+    issues: &mut Vec<RootModuleIssue>,
+    field: &'static str,
+    entry: Option<usize>,
+    code: &'static str,
+    message: &'static str,
+) {
+    issues.push(RootModuleIssue {
+        field,
+        entry,
+        code,
+        message,
+    });
+}
+
+/// A module id is a bounded ASCII identifier. It is syntax only and is
+/// never interpreted as a path, package name or device object.
+fn valid_root_module_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_ROOT_MODULE_ID_LEN
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn canonical_root_module_state(value: &str) -> Option<&'static str> {
+    ROOT_MODULE_STATES
+        .iter()
+        .copied()
+        .find(|state| *state == value)
+}
+
+fn split_module_pair(raw: &str) -> Option<(&str, &str)> {
+    let mut segments = raw.split(':');
+    match (segments.next(), segments.next(), segments.next()) {
+        (Some(first), Some(second), None) => Some((first, second)),
+        _ => None,
+    }
+}
+
+/// Validates caller-supplied module descriptors: `id:enabled|disabled`
+/// module specs, `id:depends_on_id` dependency specs and `id:other_id`
+/// conflict specs. This is pure syntax and consistency validation: it
+/// performs no filesystem, process, network or device probing, applies
+/// nothing, and does not claim any module exists or is loaded anywhere.
+/// Identical entries deduplicate; conflicting states for one id are
+/// reported rather than last-wins. `boot_order` is a deterministic
+/// topological order (dependencies first, ties by id) of the enabled
+/// modules, and is empty when a dependency cycle or an
+/// enabled-depends-on-disabled issue exists.
+pub fn validate_root_modules(
+    modules: &[&str],
+    dependencies: &[&str],
+    conflicts: &[&str],
+) -> RootModulesValidation {
+    let mut issues = Vec::new();
+    if modules.is_empty() {
+        push_module_issue(
+            &mut issues,
+            "modules",
+            None,
+            "empty_modules",
+            "At least one module is required.",
+        );
+    }
+    if modules.len() > MAX_ROOT_MODULES {
+        push_module_issue(
+            &mut issues,
+            "modules",
+            None,
+            "too_many_modules",
+            "At most 128 modules are accepted.",
+        );
+    }
+    if dependencies.len() > MAX_ROOT_MODULE_EDGES {
+        push_module_issue(
+            &mut issues,
+            "dependencies",
+            None,
+            "too_many_dependencies",
+            "At most 512 dependencies are accepted.",
+        );
+    }
+    if conflicts.len() > MAX_ROOT_MODULE_EDGES {
+        push_module_issue(
+            &mut issues,
+            "conflicts",
+            None,
+            "too_many_conflicts",
+            "At most 512 conflicts are accepted.",
+        );
+    }
+
+    let mut normalized: Vec<RootModuleEcho> = Vec::new();
+    for (index, raw) in modules.iter().enumerate() {
+        let Some((id, state_raw)) = split_module_pair(raw) else {
+            push_module_issue(
+                &mut issues,
+                "module",
+                Some(index),
+                "malformed_module",
+                "Module must be id:enabled or id:disabled.",
+            );
+            continue;
+        };
+        let id_ok = valid_root_module_id(id);
+        if !id_ok {
+            push_module_issue(
+                &mut issues,
+                "id",
+                Some(index),
+                "invalid_id",
+                "Module id must be 1-64 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit.",
+            );
+        }
+        let state = canonical_root_module_state(state_raw);
+        if state.is_none() {
+            push_module_issue(
+                &mut issues,
+                "state",
+                Some(index),
+                "invalid_state",
+                "Module state must be enabled or disabled.",
+            );
+        }
+        let (true, Some(state)) = (id_ok, state) else {
+            continue;
+        };
+        if let Some(existing) = normalized.iter().find(|module| module.id == id) {
+            if existing.state != state {
+                push_module_issue(
+                    &mut issues,
+                    "state",
+                    Some(index),
+                    "conflicting_state",
+                    "Conflicting states for the same module id.",
+                );
+            }
+        } else {
+            normalized.push(RootModuleEcho {
+                id: id.to_owned(),
+                state,
+            });
+        }
+    }
+    normalized.sort_by(|left, right| left.id.cmp(&right.id));
+    let state_of = |id: &str| {
+        normalized
+            .iter()
+            .find(|module| module.id == id)
+            .map(|module| module.state)
+    };
+
+    let mut normalized_dependencies: Vec<RootModuleDependencyEcho> = Vec::new();
+    let mut has_disabled_dependency = false;
+    for (index, raw) in dependencies.iter().enumerate() {
+        let Some((module, depends_on)) = split_module_pair(raw) else {
+            push_module_issue(
+                &mut issues,
+                "dependency",
+                Some(index),
+                "malformed_dependency",
+                "Dependency must be id:depends_on_id.",
+            );
+            continue;
+        };
+        let (Some(module_state), Some(depends_on_state)) = (state_of(module), state_of(depends_on))
+        else {
+            push_module_issue(
+                &mut issues,
+                "dependency",
+                Some(index),
+                "unknown_module",
+                "Dependency references an undeclared module id.",
+            );
+            continue;
+        };
+        if module == depends_on {
+            push_module_issue(
+                &mut issues,
+                "dependency",
+                Some(index),
+                "self_dependency",
+                "A module must not depend on itself.",
+            );
+            continue;
+        }
+        if normalized_dependencies
+            .iter()
+            .any(|dep| dep.module == module && dep.depends_on == depends_on)
+        {
+            continue;
+        }
+        if module_state == "enabled" && depends_on_state == "disabled" {
+            has_disabled_dependency = true;
+            push_module_issue(
+                &mut issues,
+                "dependency",
+                Some(index),
+                "disabled_dependency",
+                "An enabled module depends on a disabled module.",
+            );
+        }
+        normalized_dependencies.push(RootModuleDependencyEcho {
+            module: module.to_owned(),
+            depends_on: depends_on.to_owned(),
+        });
+    }
+    normalized_dependencies.sort_by(|left, right| {
+        left.module
+            .cmp(&right.module)
+            .then_with(|| left.depends_on.cmp(&right.depends_on))
+    });
+
+    // Cycle check over declared modules (Kahn): nodes that never reach
+    // indegree zero participate in or hang below a dependency cycle.
+    let mut indegree: Vec<(&str, usize)> = normalized
+        .iter()
+        .map(|module| {
+            (
+                module.id.as_str(),
+                normalized_dependencies
+                    .iter()
+                    .filter(|dep| dep.module == module.id)
+                    .count(),
+            )
+        })
+        .collect();
+    let mut queue: Vec<&str> = indegree
+        .iter()
+        .filter(|(_, degree)| *degree == 0)
+        .map(|(id, _)| *id)
+        .collect();
+    let mut visited = 0usize;
+    while let Some(id) = queue.pop() {
+        visited += 1;
+        for dep in normalized_dependencies
+            .iter()
+            .filter(|dep| dep.depends_on == id)
+        {
+            if let Some((_, degree)) = indegree
+                .iter_mut()
+                .find(|(node, _)| *node == dep.module.as_str())
+            {
+                *degree -= 1;
+                if *degree == 0 {
+                    queue.push(dep.module.as_str());
+                }
+            }
+        }
+    }
+    let has_cycle = visited < normalized.len();
+    if has_cycle {
+        push_module_issue(
+            &mut issues,
+            "dependencies",
+            None,
+            "dependency_cycle",
+            "Module dependencies contain a cycle.",
+        );
+    }
+
+    let mut normalized_conflicts: Vec<RootModuleConflictEcho> = Vec::new();
+    for (index, raw) in conflicts.iter().enumerate() {
+        let Some((first, second)) = split_module_pair(raw) else {
+            push_module_issue(
+                &mut issues,
+                "conflict",
+                Some(index),
+                "malformed_conflict",
+                "Conflict must be id:other_id.",
+            );
+            continue;
+        };
+        let (Some(first_state), Some(second_state)) = (state_of(first), state_of(second)) else {
+            push_module_issue(
+                &mut issues,
+                "conflict",
+                Some(index),
+                "unknown_module",
+                "Conflict references an undeclared module id.",
+            );
+            continue;
+        };
+        if first == second {
+            push_module_issue(
+                &mut issues,
+                "conflict",
+                Some(index),
+                "self_conflict",
+                "A module must not conflict with itself.",
+            );
+            continue;
+        }
+        let (first, second) = if first < second {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        if normalized_conflicts
+            .iter()
+            .any(|conflict| conflict.first == first && conflict.second == second)
+        {
+            continue;
+        }
+        if first_state == "enabled" && second_state == "enabled" {
+            push_module_issue(
+                &mut issues,
+                "conflict",
+                Some(index),
+                "conflicting_modules",
+                "Conflicting modules are both enabled.",
+            );
+        }
+        normalized_conflicts.push(RootModuleConflictEcho {
+            first: first.to_owned(),
+            second: second.to_owned(),
+        });
+    }
+    normalized_conflicts.sort_by(|left, right| {
+        left.first
+            .cmp(&right.first)
+            .then_with(|| left.second.cmp(&right.second))
+    });
+
+    // Deterministic boot order of enabled modules: repeatedly take the
+    // lexicographically smallest enabled module whose enabled
+    // dependencies are already placed.
+    let mut boot_order: Vec<String> = Vec::new();
+    if !has_cycle && !has_disabled_dependency {
+        let enabled: Vec<&str> = normalized
+            .iter()
+            .filter(|module| module.state == "enabled")
+            .map(|module| module.id.as_str())
+            .collect();
+        while boot_order.len() < enabled.len() {
+            let next = enabled
+                .iter()
+                .copied()
+                .filter(|id| !boot_order.iter().any(|placed| placed == id))
+                .filter(|id| {
+                    normalized_dependencies
+                        .iter()
+                        .filter(|dep| dep.module == *id)
+                        .all(|dep| {
+                            state_of(&dep.depends_on) != Some("enabled")
+                                || boot_order.iter().any(|placed| placed == &dep.depends_on)
+                        })
+                })
+                .min();
+            let Some(next) = next else {
+                // Unreachable without a cycle; fail closed with no order.
+                boot_order.clear();
+                break;
+            };
+            boot_order.push(next.to_owned());
+        }
+    }
+
+    let enabled = normalized
+        .iter()
+        .filter(|module| module.state == "enabled")
+        .count();
+    let valid = issues.is_empty();
+    RootModulesValidation {
+        kind: "root_modules_validation",
+        applied: false,
+        runtime_probe_performed: false,
+        valid,
+        counts: RootModuleCounts {
+            total: normalized.len(),
+            enabled,
+            disabled: normalized.len() - enabled,
+        },
+        modules: normalized,
+        dependencies: normalized_dependencies,
+        conflicts: normalized_conflicts,
+        boot_order,
+        issues,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2025,5 +2466,195 @@ mod tests {
         assert_eq!(result.issues[0].field, "grants");
         assert_eq!(result.issues[0].entry, None);
         assert_eq!(result.issues[0].code, "too_many_grants");
+    }
+
+    #[test]
+    fn root_modules_valid_set_boot_order_and_counts() {
+        let result = validate_root_modules(
+            &[
+                "zeta:enabled",
+                "alpha:enabled",
+                "mid:enabled",
+                "off:disabled",
+            ],
+            &["zeta:alpha", "mid:alpha", "zeta:mid"],
+            &["off:alpha"],
+        );
+        assert!(result.valid);
+        assert!(result.issues.is_empty());
+        assert_eq!(result.kind, "root_modules_validation");
+        assert!(!result.applied);
+        assert!(!result.runtime_probe_performed);
+        assert_eq!(result.counts.total, 4);
+        assert_eq!(result.counts.enabled, 3);
+        assert_eq!(result.counts.disabled, 1);
+        assert_eq!(result.boot_order, ["alpha", "mid", "zeta"]);
+        assert_eq!(result.modules[0].id, "alpha");
+        assert_eq!(result.dependencies.len(), 3);
+        assert_eq!(result.conflicts.len(), 1);
+        assert_eq!(result.conflicts[0].first, "alpha");
+        assert_eq!(result.conflicts[0].second, "off");
+    }
+
+    #[test]
+    fn root_modules_deduplicates_entries_and_unordered_conflicts() {
+        let result = validate_root_modules(
+            &["a:enabled", "a:enabled", "b:disabled"],
+            &["a:b", "a:b"],
+            &["b:a", "a:b"],
+        );
+        // a is enabled but depends on disabled b: exactly one issue even
+        // though the dependency was declared twice.
+        assert!(!result.valid);
+        assert_eq!(result.modules.len(), 2);
+        assert_eq!(result.dependencies.len(), 1);
+        assert_eq!(result.conflicts.len(), 1);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].code, "disabled_dependency");
+        assert!(result.boot_order.is_empty());
+    }
+
+    #[test]
+    fn root_modules_conflicting_state_without_last_wins() {
+        let result = validate_root_modules(&["a:enabled", "a:disabled"], &[], &[]);
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "state");
+        assert_eq!(result.issues[0].entry, Some(1));
+        assert_eq!(result.issues[0].code, "conflicting_state");
+        assert_eq!(result.modules.len(), 1);
+        assert_eq!(result.modules[0].state, "enabled");
+    }
+
+    #[test]
+    fn root_modules_rejects_malformed_id_and_state() {
+        for (raw, field, code) in [
+            ("a", "module", "malformed_module"),
+            ("a:enabled:extra", "module", "malformed_module"),
+            ("bad id:enabled", "id", "invalid_id"),
+            ("-lead:enabled", "id", "invalid_id"),
+            ("a:on", "state", "invalid_state"),
+        ] {
+            let result = validate_root_modules(&[raw], &[], &[]);
+            assert!(!result.valid, "{raw:?}");
+            assert!(result.modules.is_empty(), "{raw:?}");
+            assert_eq!(result.issues.len(), 1, "{raw:?}");
+            assert_eq!(result.issues[0].field, field, "{raw:?}");
+            assert_eq!(result.issues[0].code, code, "{raw:?}");
+        }
+        let too_long = "a".repeat(MAX_ROOT_MODULE_ID_LEN + 1);
+        let raw = format!("{too_long}:enabled");
+        let result = validate_root_modules(&[raw.as_str()], &[], &[]);
+        assert_eq!(result.issues[0].code, "invalid_id");
+    }
+
+    #[test]
+    fn root_modules_rejects_empty_and_over_cap() {
+        let result = validate_root_modules(&[], &[], &[]);
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "modules");
+        assert_eq!(result.issues[0].entry, None);
+        assert_eq!(result.issues[0].code, "empty_modules");
+
+        let owned: Vec<String> = (0..=MAX_ROOT_MODULES)
+            .map(|index| format!("mod{index}:enabled"))
+            .collect();
+        let specs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let result = validate_root_modules(&specs, &[], &[]);
+        assert!(!result.valid);
+        assert_eq!(result.counts.total, MAX_ROOT_MODULES + 1);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].code, "too_many_modules");
+    }
+
+    #[test]
+    fn root_modules_dependency_unknown_self_and_malformed() {
+        let result = validate_root_modules(
+            &["a:enabled"],
+            &["a:ghost", "ghost:a", "a:a", "a", "a:b:c"],
+            &[],
+        );
+        assert!(!result.valid);
+        assert!(result.dependencies.is_empty());
+        let codes: Vec<&str> = result.issues.iter().map(|issue| issue.code).collect();
+        assert_eq!(
+            codes,
+            [
+                "unknown_module",
+                "unknown_module",
+                "self_dependency",
+                "malformed_dependency",
+                "malformed_dependency"
+            ]
+        );
+        assert!(result
+            .issues
+            .iter()
+            .all(|issue| issue.field == "dependency"));
+    }
+
+    #[test]
+    fn root_modules_dependency_cycle_empties_boot_order() {
+        let result = validate_root_modules(
+            &["a:enabled", "b:enabled", "c:enabled"],
+            &["a:b", "b:c", "c:a"],
+            &[],
+        );
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "dependencies");
+        assert_eq!(result.issues[0].entry, None);
+        assert_eq!(result.issues[0].code, "dependency_cycle");
+        assert!(result.boot_order.is_empty());
+    }
+
+    #[test]
+    fn root_modules_conflict_both_enabled_vs_one_disabled() {
+        let result = validate_root_modules(
+            &["a:enabled", "b:enabled", "c:disabled"],
+            &[],
+            &["a:b", "a:c", "a:a", "a:ghost", "a"],
+        );
+        assert!(!result.valid);
+        assert_eq!(result.conflicts.len(), 2);
+        let codes: Vec<&str> = result.issues.iter().map(|issue| issue.code).collect();
+        assert_eq!(
+            codes,
+            [
+                "conflicting_modules",
+                "self_conflict",
+                "unknown_module",
+                "malformed_conflict"
+            ]
+        );
+        // A conflict issue alone does not suppress the boot order.
+        assert_eq!(result.boot_order, ["a", "b"]);
+    }
+
+    #[test]
+    fn root_modules_disabled_dependent_is_fine() {
+        let result = validate_root_modules(
+            &["a:disabled", "b:disabled", "c:enabled"],
+            &["a:b", "c:b"],
+            &[],
+        );
+        // c enabled -> b disabled is the only issue; a disabled -> b
+        // disabled is consistent.
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].entry, Some(1));
+        assert_eq!(result.issues[0].code, "disabled_dependency");
+    }
+
+    #[test]
+    fn root_modules_boot_order_ties_break_by_id() {
+        let result = validate_root_modules(
+            &["delta:enabled", "bravo:enabled", "alpha:enabled"],
+            &["delta:bravo"],
+            &[],
+        );
+        assert!(result.valid);
+        assert_eq!(result.boot_order, ["alpha", "bravo", "delta"]);
     }
 }

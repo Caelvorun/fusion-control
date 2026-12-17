@@ -25,7 +25,7 @@ supported/enabled 可为 null（未知）；不允许将未知当成 false 或 t
 ## Commands
 
 P1 已实现 `status`、`capabilities`、`feature get ID`、`plan ID`、
-`root detect [EVIDENCE...]`、`root profile` 和 `root grants`。配置类命令可用 `--config-stdin` 输入
+`root detect [EVIDENCE...]`、`root profile`、`root grants` 和 `root modules`。配置类命令可用 `--config-stdin` 输入
 调用方提供的纯文本 Kconfig（最多 1 MiB）；缺失或未观察到的值保持未知。
 `verification=config` 只表示提供的配置中有明确记录，不代表在当前设备上
 启用；此时 `enabled=null`。单次 CLI 调用使用 `request_id=null`。
@@ -66,6 +66,18 @@ framework 须为上述九个 ID 之一。无效字段产生字段级 `issues` �
 无效字段/条目产生字段级或条目级 `issues`（含 `entry` 索引或 null）且 `valid=false`，
 成功信封仍为 `ok=true`；未知参数、缺失 `--grant` 值、`--grant` 后紧跟另一 `--` 开头参数
 与 `--config-stdin` 报 `invalid_command`。
+`root modules [--module ID:STATE]... [--depends ID:DEP]... [--conflicts ID:OTHER]...`
+同样不接受 stdin/配置（`--config-stdin` 被拒绝），只对调用方提供的模块描述做纯语法与
+一致性校验，不探测文件、进程、网络或设备，不应用任何模块，也不声称任何模块存在或已加载：
+输出 `kind=root_modules_validation`、`applied=false`、`runtime_probe_performed=false`，
+回显排序去重后的 modules/dependencies/conflicts（冲突为无序对）、`counts`
+（total/enabled/disabled，基于归一化回显）与 `boot_order`（启用模块的确定性拓扑序，
+依赖在先、同级按 id；存在依赖环或启用模块依赖禁用模块时为空）。id 为 1-64 字节 ASCII
+标识符，首字符为字母或数字，其余仅允许 ASCII 字母、数字、`.`、`_`、`-`；state 仅允许
+`enabled` 或 `disabled`；模块 1-128 条，依赖/冲突各至多 512 条。相同 id 不同 state
+报冲突而不采用 last-wins；未知/自依赖、启用依赖禁用、依赖环、自冲突与冲突双方均启用
+产生字段级或条目级 `issues` 且 `valid=false`，成功信封仍为 `ok=true`；未知参数、缺值、
+`--` 开头的值与 `--config-stdin` 报 `invalid_command`。
 其他命令尚未实现。
 可用 [P1 CLI 响应 JSON Schema](schemas/p1-cli-response.schema.json)
 校验 P1 离线命令的成功与错误响应。该 Schema 不适用于未来的真机探测响应。

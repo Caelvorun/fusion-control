@@ -66,6 +66,18 @@ class SchemaContractTest(unittest.TestCase):
               "--grant", "app:shell:allow",
               "--grant", "app:shell:deny"], b""),
             (["root", "grants"], b""),
+            (["root", "modules",
+              "--module", "zeta:enabled",
+              "--module", "alpha:enabled",
+              "--module", "off:disabled",
+              "--depends", "zeta:alpha",
+              "--conflicts", "off:alpha"], b""),
+            (["root", "modules",
+              "--module", "a:enabled",
+              "--module", "b:enabled",
+              "--depends", "a:b",
+              "--depends", "b:a"], b""),
+            (["root", "modules"], b""),
         ]:
             with self.subTest(args=args):
                 p, response = invoke(args, data)
@@ -94,6 +106,11 @@ class SchemaContractTest(unittest.TestCase):
             (["root", "grants", "--grant", "--grant", "app:shell:allow"], b"", "invalid_command"),
             (["--config-stdin", "root", "grants", "--grant", "app:shell:allow"], b"", "invalid_command"),
             (["root", "grants", "--grant", "app:shell:allow", "--config-stdin"], b"", "invalid_command"),
+            (["root", "modules", "--unknown", "x"], b"", "invalid_command"),
+            (["root", "modules", "--module"], b"", "invalid_command"),
+            (["root", "modules", "--module", "--module", "a:enabled"], b"", "invalid_command"),
+            (["--config-stdin", "root", "modules", "--module", "a:enabled"], b"", "invalid_command"),
+            (["root", "modules", "--module", "a:enabled", "--config-stdin"], b"", "invalid_command"),
         ]:
             with self.subTest(code=code):
                 p, response = invoke(args, data)
@@ -247,6 +264,61 @@ class SchemaContractTest(unittest.TestCase):
                 changed = copy.deepcopy(valid)
                 changed["result"]["grants"][0][field] = value
                 self.assertFalse(VALIDATOR.is_valid(changed))
+
+    def test_root_modules_rejects_apply_runtime_and_invalid_claims(self):
+        valid_args = [
+            "root", "modules",
+            "--module", "zeta:enabled",
+            "--module", "alpha:enabled",
+            "--module", "off:disabled",
+            "--depends", "zeta:alpha",
+            "--conflicts", "off:alpha",
+        ]
+        invalid_args = [
+            "root", "modules",
+            "--module", "a:enabled",
+            "--module", "a:disabled",
+            "--module", "b:disabled",
+            "--depends", "a:b",
+        ]
+        _, valid = invoke(valid_args)
+        _, invalid = invoke(invalid_args)
+        for response in (valid, invalid):
+            self.assertTrue(response["ok"])
+            VALIDATOR.validate(response)
+        for field, value in [("applied", True),
+                             ("runtime_probe_performed", True)]:
+            with self.subTest(field=field):
+                changed = copy.deepcopy(valid)
+                changed["result"][field] = value
+                self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["valid"] = False
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(invalid)
+        changed["result"]["valid"] = True
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["issues"].append({
+            "field": "modules",
+            "entry": None,
+            "code": "empty_modules",
+            "message": "tampered",
+        })
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        for field, value in [("total", -1), ("enabled", -1), ("disabled", -1)]:
+            with self.subTest(tampered_count=field):
+                changed = copy.deepcopy(valid)
+                changed["result"]["counts"][field] = value
+                self.assertFalse(VALIDATOR.is_valid(changed))
+        for field, value in [("id", "bad id"), ("state", "on")]:
+            with self.subTest(tampered_module=field):
+                changed = copy.deepcopy(valid)
+                changed["result"]["modules"][0][field] = value
+                self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["boot_order"] = ["alpha", "alpha"]
+        self.assertFalse(VALIDATOR.is_valid(changed))
 
     def test_rejects_false_runtime_and_mixed_envelopes(self):
         _, response = invoke(["feature", "get", "vm.kvm"])
