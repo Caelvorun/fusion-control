@@ -319,10 +319,7 @@ fn dependency_conflict_is_reported_without_runtime_claims() {
 
 #[test]
 fn root_detect_classifies_caller_asserted_evidence_without_probing() {
-    let (exit, reply) = invoke(
-        &["root", "detect", "magisk:manager", "apatch:modules"],
-        b"",
-    );
+    let (exit, reply) = invoke(&["root", "detect", "magisk:manager", "apatch:modules"], b"");
     assert_eq!(exit, Some(0));
     assert_eq!(reply["ok"], true);
     let result = &reply["result"];
@@ -337,10 +334,7 @@ fn root_detect_classifies_caller_asserted_evidence_without_probing() {
             .find(|candidate| candidate["id"] == id)
             .unwrap();
         assert_eq!(candidate["state"], "asserted");
-        assert_eq!(
-            candidate["matched_evidence"],
-            serde_json::json!([token])
-        );
+        assert_eq!(candidate["matched_evidence"], serde_json::json!([token]));
     }
     let kernelsu = candidates
         .iter()
@@ -389,10 +383,7 @@ fn root_detect_rejects_unknown_evidence_and_config_stdin() {
     assert_eq!(reply["error"]["code"], "unknown_evidence");
     assert!(reply.get("result").is_none());
 
-    let (exit, reply) = invoke(
-        &["--config-stdin", "root", "detect", "magisk:manager"],
-        b"",
-    );
+    let (exit, reply) = invoke(&["--config-stdin", "root", "detect", "magisk:manager"], b"");
     assert_eq!(exit, Some(2));
     assert_eq!(reply["ok"], false);
     assert_eq!(reply["error"]["code"], "invalid_command");

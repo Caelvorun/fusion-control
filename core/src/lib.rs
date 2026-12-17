@@ -642,11 +642,7 @@ const ROOT_FRAMEWORKS: [RootFramework; ROOT_FRAMEWORK_COUNT] = [
     },
     RootFramework {
         id: "bakasu",
-        evidence: &[
-            "bakasu:manager",
-            "bakasu:authorization",
-            "bakasu:modules",
-        ],
+        evidence: &["bakasu:manager", "bakasu:authorization", "bakasu:modules"],
     },
     RootFramework {
         id: "kowsu-pro",
@@ -658,19 +654,11 @@ const ROOT_FRAMEWORKS: [RootFramework; ROOT_FRAMEWORK_COUNT] = [
     },
     RootFramework {
         id: "magisk",
-        evidence: &[
-            "magisk:manager",
-            "magisk:authorization",
-            "magisk:modules",
-        ],
+        evidence: &["magisk:manager", "magisk:authorization", "magisk:modules"],
     },
     RootFramework {
         id: "apatch",
-        evidence: &[
-            "apatch:manager",
-            "apatch:authorization",
-            "apatch:modules",
-        ],
+        evidence: &["apatch:manager", "apatch:authorization", "apatch:modules"],
     },
 ];
 
@@ -1029,7 +1017,11 @@ mod tests {
         assert!(result.candidates.iter().all(|candidate| {
             candidate.state == RootEvidenceState::None && candidate.matched_evidence.is_empty()
         }));
-        let ids: Vec<_> = result.candidates.iter().map(|candidate| candidate.id).collect();
+        let ids: Vec<_> = result
+            .candidates
+            .iter()
+            .map(|candidate| candidate.id)
+            .collect();
         assert_eq!(
             ids,
             [
@@ -1078,10 +1070,12 @@ mod tests {
 
     #[test]
     fn root_detection_marks_multiple_asserted_frameworks_ambiguous() {
-        let result =
-            classify_root_evidence(&["magisk:manager", "apatch:authorization"]).unwrap();
+        let result = classify_root_evidence(&["magisk:manager", "apatch:authorization"]).unwrap();
         assert!(result.ambiguous);
-        for (id, token) in [("magisk", "magisk:manager"), ("apatch", "apatch:authorization")] {
+        for (id, token) in [
+            ("magisk", "magisk:manager"),
+            ("apatch", "apatch:authorization"),
+        ] {
             let candidate = result
                 .candidates
                 .iter()
