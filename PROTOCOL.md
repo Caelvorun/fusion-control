@@ -24,8 +24,8 @@ supported/enabled 可为 null（未知）；不允许将未知当成 false 或 t
 
 ## Commands
 
-P1 已实现 `status`、`capabilities`、`feature get ID`、`plan ID` 和
-`root detect [EVIDENCE...]`。配置类命令可用 `--config-stdin` 输入
+P1 已实现 `status`、`capabilities`、`feature get ID`、`plan ID`、
+`root detect [EVIDENCE...]` 和 `root profile`。配置类命令可用 `--config-stdin` 输入
 调用方提供的纯文本 Kconfig（最多 1 MiB）；缺失或未观察到的值保持未知。
 `verification=config` 只表示提供的配置中有明确记录，不代表在当前设备上
 启用；此时 `enabled=null`。单次 CLI 调用使用 `request_id=null`。
@@ -44,7 +44,18 @@ kernelsu-next、sukisu-nova、sukisu-ultra、resukisu、bakasu、kowsu-pro、mag
 每个框架 2-3 个抽象 marker。marker 是调用方断言，不是探测到的路径、包、进程或设备事实；
 输出 `kind=root_detection`、`runtime_probe_performed=false`，每个候选只标为
 `asserted` 或 `none`，从不声称 installed/active。多个框架被断言时 `ambiguous=true`；
-无标记时全部为 `none`；未知标记报 `unknown_evidence`，重复标记去重。其他命令尚未实现。
+无标记时全部为 `none`；未知标记报 `unknown_evidence`，重复标记去重。
+`root profile [--uid N] [--gid N] [--groups LIST] [--capabilities LIST]
+[--selinux-context CTX] [--framework ID]` 同样不接受 stdin/配置（`--config-stdin` 被拒绝），
+只对调用方提供的字段做语法与固定 allowlist 校验，不读文件、进程、网络或设备，不应用任何配置：
+输出 `kind=root_profile_validation`、`applied=false`、`runtime_probe_performed=false`，
+回显排序去重后的 groups/capabilities。uid/gid/group 须为 `0..=4294967295` 十进制数；
+groups 最多 64 个唯一值；capabilities 须为内嵌 41 项 Linux `CAP_` 名单中的精确名称；
+SELinux context 须匹配 `u:r:<type>:s0[-s15][:c...]` 且不含空白、控制字符或空段；
+framework 须为上述九个 ID 之一。无效字段产生字段级 `issues` 且 `valid=false`，
+成功信封仍为 `ok=true`；未知参数、缺值、重复参数与 `--config-stdin` 报 `invalid_command`。
+校验通过不代表任何设备上存在、授权或激活对应 UID、组、能力、SELinux 类型或框架。
+其他命令尚未实现。
 可用 [P1 CLI 响应 JSON Schema](schemas/p1-cli-response.schema.json)
 校验 P1 离线命令的成功与错误响应。该 Schema 不适用于未来的真机探测响应。
 

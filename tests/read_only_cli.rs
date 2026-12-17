@@ -389,3 +389,116 @@ fn root_detect_rejects_unknown_evidence_and_config_stdin() {
     assert_eq!(reply["error"]["code"], "invalid_command");
     assert!(reply.get("result").is_none());
 }
+
+#[test]
+fn root_profile_validates_and_normalizes_caller_fields_without_applying() {
+    let (exit, reply) = invoke(
+        &[
+            "root",
+            "profile",
+            "--uid",
+            "1000",
+            "--gid",
+            "1000",
+            "--groups",
+            "2000,1000,1000",
+            "--capabilities",
+            "CAP_NET_RAW,CAP_NET_ADMIN,CAP_NET_RAW",
+            "--selinux-context",
+            "u:r:su:s0-s15:c0,c1",
+            "--framework",
+            "magisk",
+        ],
+        b"",
+    );
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    let result = &reply["result"];
+    assert_eq!(result["kind"], "root_profile_validation");
+    assert_eq!(result["applied"], false);
+    assert_eq!(result["runtime_probe_performed"], false);
+    assert_eq!(result["valid"], true);
+    assert_eq!(result["issues"], serde_json::json!([]));
+    assert_eq!(result["profile"]["uid"], 1000);
+    assert_eq!(result["profile"]["gid"], 1000);
+    assert_eq!(result["profile"]["groups"], serde_json::json!([1000, 2000]));
+    assert_eq!(
+        result["profile"]["capabilities"],
+        serde_json::json!(["CAP_NET_ADMIN", "CAP_NET_RAW"])
+    );
+    assert_eq!(result["profile"]["selinux_context"], "u:r:su:s0-s15:c0,c1");
+    assert_eq!(result["profile"]["framework"], "magisk");
+}
+
+#[test]
+fn root_profile_reports_field_issues_but_keeps_the_success_envelope() {
+    let (exit, reply) = invoke(
+        &[
+            "root",
+            "profile",
+            "--uid",
+            "4294967296",
+            "--gid",
+            "-1",
+            "--groups",
+            "10,10,not-a-number",
+            "--capabilities",
+            "CAP_NOT_REAL,CAP_NET_RAW",
+            "--selinux-context",
+            "u:r:su:s99",
+            "--framework",
+            "unknown",
+        ],
+        b"",
+    );
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    let result = &reply["result"];
+    assert_eq!(result["kind"], "root_profile_validation");
+    assert_eq!(result["applied"], false);
+    assert_eq!(result["runtime_probe_performed"], false);
+    assert_eq!(result["valid"], false);
+    assert_eq!(result["profile"]["uid"], serde_json::Value::Null);
+    assert_eq!(result["profile"]["gid"], serde_json::Value::Null);
+    assert_eq!(result["profile"]["groups"], serde_json::json!([10]));
+    assert_eq!(
+        result["profile"]["capabilities"],
+        serde_json::json!(["CAP_NET_RAW"])
+    );
+    assert_eq!(
+        result["profile"]["selinux_context"],
+        serde_json::Value::Null
+    );
+    assert_eq!(result["profile"]["framework"], serde_json::Value::Null);
+    let issues = result["issues"].as_array().unwrap();
+    for field in [
+        "uid",
+        "gid",
+        "groups",
+        "capabilities",
+        "selinux_context",
+        "framework",
+    ] {
+        assert!(
+            issues.iter().any(|issue| issue["field"] == field),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn root_profile_rejects_unknown_flags_missing_values_and_config_stdin() {
+    for args in [
+        &["root", "profile", "--unknown", "x"][..],
+        &["root", "profile", "--uid"][..],
+        &["root", "profile", "--uid", "--gid"][..],
+        &["--config-stdin", "root", "profile", "--uid", "0"][..],
+        &["root", "profile", "--config-stdin"][..],
+    ] {
+        let (exit, reply) = invoke(args, b"");
+        assert_eq!(exit, Some(2), "{args:?}");
+        assert_eq!(reply["ok"], false, "{args:?}");
+        assert_eq!(reply["error"]["code"], "invalid_command", "{args:?}");
+        assert!(reply.get("result").is_none(), "{args:?}");
+    }
+}
