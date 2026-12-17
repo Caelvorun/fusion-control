@@ -1,5 +1,12 @@
 # Project status
 
+## 2026-12-17 — Read-only root.detect evidence classification skeleton
+
+- Added `classify_root_evidence` and `root detect [EVIDENCE...]` as a pure, no-probe classifier over caller-supplied opaque markers from a fixed `framework:marker` allowlist for the nine FEATURES.md frameworks. Each framework has three abstract markers (`manager`, `authorization`, `modules`); markers are caller assertions, not probed paths, packages, processes or device facts.
+- Output reports `kind=root_detection`, `runtime_probe_performed=false`, per-candidate `asserted`/`none` state with deduplicated matched evidence, `ambiguous=true` when more than one framework is asserted, all `none` for empty input, and `unknown_evidence` for tokens outside the allowlist. `--config-stdin` is rejected with `invalid_command`; the CLI never reads stdin for this command.
+- Updated the P1 response schema and schema checker for the new result shape, error code and anti-runtime/ambiguity constraints. Added seven core unit tests, three CLI integration tests and schema-checker cases. The schema meta-check and sample/negative validation passed with Python jsonschema 4.10.3.
+- Blocker: this environment has no `cargo`/`rustc`, so Rust unit tests, CLI integration tests and `cargo fmt` could not be executed here. Host-tested status remains unverified until CI runs them; no runtime, kernel-build or device probing is implemented or claimed.
+
 ## 2026-12-15 — Capability dependency registry and config-conflict state
 
 - The P1 registry now records conservative Kconfig dependency edges whose targets are themselves registered (zram sub-options → `memory.zram`; f2fs compression algorithms → `storage.f2fs_compression` → `storage.f2fs`; tmpfs ACL/xattr → `storage.tmpfs`). Unregistered Kconfig prerequisites remain unmodelled.

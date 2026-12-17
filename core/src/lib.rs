@@ -248,6 +248,7 @@ pub enum ProbeError {
     InvalidConfig,
     ConflictingConfig,
     UnknownFeature,
+    UnknownEvidence,
     InvalidCommand,
 }
 
@@ -260,6 +261,7 @@ impl ProbeError {
             Self::InvalidConfig => "invalid_config",
             Self::ConflictingConfig => "conflicting_config",
             Self::UnknownFeature => "unknown_feature",
+            Self::UnknownEvidence => "unknown_evidence",
             Self::InvalidCommand => "invalid_command",
         }
     }
@@ -271,8 +273,9 @@ impl ProbeError {
             Self::InvalidConfig => "A tracked option has an invalid value.",
             Self::ConflictingConfig => "A tracked option has conflicting values.",
             Self::UnknownFeature => "The feature ID is not in this registry.",
+            Self::UnknownEvidence => "An evidence token is not in the root detection allowlist.",
             Self::InvalidCommand => {
-                "Use status, capabilities, feature get ID or plan ID. Config queries accept --config-stdin."
+                "Use status, capabilities, feature get ID, plan ID or root detect [EVIDENCE...]. Config queries accept --config-stdin."
             }
         }
     }
@@ -587,6 +590,165 @@ pub fn plan(ids: &[&str], config: Option<&[u8]>) -> Result<Plan, ProbeError> {
     })
 }
 
+const ROOT_FRAMEWORK_COUNT: usize = 9;
+
+struct RootFramework {
+    id: &'static str,
+    /// Caller-supplied opaque evidence tokens for this framework. These are
+    /// allowlisted labels, not probed paths, packages, processes or devices.
+    evidence: &'static [&'static str],
+}
+
+const ROOT_FRAMEWORKS: [RootFramework; ROOT_FRAMEWORK_COUNT] = [
+    RootFramework {
+        id: "kernelsu",
+        evidence: &[
+            "kernelsu:manager",
+            "kernelsu:authorization",
+            "kernelsu:modules",
+        ],
+    },
+    RootFramework {
+        id: "kernelsu-next",
+        evidence: &[
+            "kernelsu-next:manager",
+            "kernelsu-next:authorization",
+            "kernelsu-next:modules",
+        ],
+    },
+    RootFramework {
+        id: "sukisu-nova",
+        evidence: &[
+            "sukisu-nova:manager",
+            "sukisu-nova:authorization",
+            "sukisu-nova:modules",
+        ],
+    },
+    RootFramework {
+        id: "sukisu-ultra",
+        evidence: &[
+            "sukisu-ultra:manager",
+            "sukisu-ultra:authorization",
+            "sukisu-ultra:modules",
+        ],
+    },
+    RootFramework {
+        id: "resukisu",
+        evidence: &[
+            "resukisu:manager",
+            "resukisu:authorization",
+            "resukisu:modules",
+        ],
+    },
+    RootFramework {
+        id: "bakasu",
+        evidence: &[
+            "bakasu:manager",
+            "bakasu:authorization",
+            "bakasu:modules",
+        ],
+    },
+    RootFramework {
+        id: "kowsu-pro",
+        evidence: &[
+            "kowsu-pro:manager",
+            "kowsu-pro:authorization",
+            "kowsu-pro:modules",
+        ],
+    },
+    RootFramework {
+        id: "magisk",
+        evidence: &[
+            "magisk:manager",
+            "magisk:authorization",
+            "magisk:modules",
+        ],
+    },
+    RootFramework {
+        id: "apatch",
+        evidence: &[
+            "apatch:manager",
+            "apatch:authorization",
+            "apatch:modules",
+        ],
+    },
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RootEvidenceState {
+    Asserted,
+    None,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootCandidate {
+    pub id: &'static str,
+    pub matched_evidence: Vec<&'static str>,
+    pub state: RootEvidenceState,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootDetection {
+    pub kind: &'static str,
+    pub ambiguous: bool,
+    pub runtime_probe_performed: bool,
+    pub candidates: Vec<RootCandidate>,
+}
+
+/// Classifies caller-supplied, opaque root evidence markers against a fixed
+/// allowlist. Markers are assertions from the caller, not probed filesystem,
+/// package, process or runtime facts. A candidate is only `asserted` or
+/// `none`; this function never claims a framework is installed or active.
+pub fn classify_root_evidence(evidence: &[&str]) -> Result<RootDetection, ProbeError> {
+    let mut matched: [Vec<&'static str>; ROOT_FRAMEWORK_COUNT] =
+        std::array::from_fn(|_| Vec::new());
+    for token in evidence.iter().copied() {
+        let mut found = None;
+        for (index, framework) in ROOT_FRAMEWORKS.iter().enumerate() {
+            if let Some(canonical) = framework
+                .evidence
+                .iter()
+                .copied()
+                .find(|allowed| *allowed == token)
+            {
+                found = Some((index, canonical));
+                break;
+            }
+        }
+        let Some((index, canonical)) = found else {
+            return Err(ProbeError::UnknownEvidence);
+        };
+        if !matched[index].contains(&canonical) {
+            matched[index].push(canonical);
+        }
+    }
+    let mut asserted = 0usize;
+    let candidates: Vec<RootCandidate> = ROOT_FRAMEWORKS
+        .iter()
+        .zip(matched)
+        .map(|(framework, tokens)| {
+            let state = if tokens.is_empty() {
+                RootEvidenceState::None
+            } else {
+                asserted += 1;
+                RootEvidenceState::Asserted
+            };
+            RootCandidate {
+                id: framework.id,
+                matched_evidence: tokens,
+                state,
+            }
+        })
+        .collect();
+    Ok(RootDetection {
+        kind: "root_detection",
+        ambiguous: asserted > 1,
+        runtime_probe_performed: false,
+        candidates,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -855,5 +1017,148 @@ mod tests {
         assert!(!module.steps[0].requires_reboot);
         assert!(!module.requires_reboot);
         assert!(module.blockers.is_empty());
+    }
+
+    #[test]
+    fn root_detection_without_evidence_lists_every_framework_as_none() {
+        let result = classify_root_evidence(&[]).unwrap();
+        assert_eq!(result.kind, "root_detection");
+        assert!(!result.runtime_probe_performed);
+        assert!(!result.ambiguous);
+        assert_eq!(result.candidates.len(), 9);
+        assert!(result.candidates.iter().all(|candidate| {
+            candidate.state == RootEvidenceState::None && candidate.matched_evidence.is_empty()
+        }));
+        let ids: Vec<_> = result.candidates.iter().map(|candidate| candidate.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "kernelsu",
+                "kernelsu-next",
+                "sukisu-nova",
+                "sukisu-ultra",
+                "resukisu",
+                "bakasu",
+                "kowsu-pro",
+                "magisk",
+                "apatch"
+            ]
+        );
+    }
+
+    #[test]
+    fn root_detection_asserts_a_single_framework_without_ambiguity() {
+        let result = classify_root_evidence(&["kernelsu:manager"]).unwrap();
+        assert!(!result.ambiguous);
+        let asserted: Vec<_> = result
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.state == RootEvidenceState::Asserted)
+            .map(|candidate| (candidate.id, candidate.matched_evidence.clone()))
+            .collect();
+        assert_eq!(asserted, vec![("kernelsu", vec!["kernelsu:manager"])]);
+    }
+
+    #[test]
+    fn root_detection_combines_markers_for_one_framework_preserving_order() {
+        let result =
+            classify_root_evidence(&["sukisu-nova:modules", "sukisu-nova:manager"]).unwrap();
+        assert!(!result.ambiguous);
+        let candidate = result
+            .candidates
+            .iter()
+            .find(|candidate| candidate.id == "sukisu-nova")
+            .unwrap();
+        assert_eq!(candidate.state, RootEvidenceState::Asserted);
+        assert_eq!(
+            candidate.matched_evidence,
+            vec!["sukisu-nova:modules", "sukisu-nova:manager"]
+        );
+    }
+
+    #[test]
+    fn root_detection_marks_multiple_asserted_frameworks_ambiguous() {
+        let result =
+            classify_root_evidence(&["magisk:manager", "apatch:authorization"]).unwrap();
+        assert!(result.ambiguous);
+        for (id, token) in [("magisk", "magisk:manager"), ("apatch", "apatch:authorization")] {
+            let candidate = result
+                .candidates
+                .iter()
+                .find(|candidate| candidate.id == id)
+                .unwrap();
+            assert_eq!(candidate.state, RootEvidenceState::Asserted);
+            assert_eq!(candidate.matched_evidence, vec![token]);
+        }
+        assert_eq!(
+            result
+                .candidates
+                .iter()
+                .filter(|candidate| candidate.state == RootEvidenceState::Asserted)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn root_detection_deduplicates_repeated_evidence_tokens() {
+        let result = classify_root_evidence(&[
+            "resukisu:modules",
+            "resukisu:modules",
+            "resukisu:manager",
+            "resukisu:manager",
+        ])
+        .unwrap();
+        assert!(!result.ambiguous);
+        let asserted: Vec<_> = result
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.state == RootEvidenceState::Asserted)
+            .collect();
+        assert_eq!(asserted.len(), 1);
+        assert_eq!(asserted[0].id, "resukisu");
+        assert_eq!(
+            asserted[0].matched_evidence,
+            vec!["resukisu:modules", "resukisu:manager"]
+        );
+    }
+
+    #[test]
+    fn root_detection_rejects_unknown_or_malformed_evidence_tokens() {
+        for token in [
+            "",
+            "magisk",
+            "unknown:manager",
+            "magisk:unknown",
+            "magisk:manager:extra",
+            "Magisk:manager",
+            "/data/adb/magisk",
+        ] {
+            assert_eq!(
+                classify_root_evidence(&[token]).unwrap_err(),
+                ProbeError::UnknownEvidence,
+                "{token:?}"
+            );
+        }
+        assert_eq!(ProbeError::UnknownEvidence.code(), "unknown_evidence");
+    }
+
+    #[test]
+    fn root_detection_allowlist_has_2_to_3_unique_abstract_markers_per_framework() {
+        let mut all_tokens = Vec::new();
+        for framework in &ROOT_FRAMEWORKS {
+            assert!(
+                (2..=3).contains(&framework.evidence.len()),
+                "{} has {} markers",
+                framework.id,
+                framework.evidence.len()
+            );
+            for token in framework.evidence {
+                assert!(token.starts_with(framework.id));
+                assert!(token.contains(':'));
+                assert!(!all_tokens.contains(token), "duplicate token {token}");
+                all_tokens.push(*token);
+            }
+        }
     }
 }

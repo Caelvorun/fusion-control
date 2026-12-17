@@ -316,3 +316,85 @@ fn dependency_conflict_is_reported_without_runtime_claims() {
     assert_eq!(exit, Some(0));
     assert_eq!(reply["result"]["state"], "unknown");
 }
+
+#[test]
+fn root_detect_classifies_caller_asserted_evidence_without_probing() {
+    let (exit, reply) = invoke(
+        &["root", "detect", "magisk:manager", "apatch:modules"],
+        b"",
+    );
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    let result = &reply["result"];
+    assert_eq!(result["kind"], "root_detection");
+    assert_eq!(result["runtime_probe_performed"], false);
+    assert_eq!(result["ambiguous"], true);
+    let candidates = result["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 9);
+    for (id, token) in [("magisk", "magisk:manager"), ("apatch", "apatch:modules")] {
+        let candidate = candidates
+            .iter()
+            .find(|candidate| candidate["id"] == id)
+            .unwrap();
+        assert_eq!(candidate["state"], "asserted");
+        assert_eq!(
+            candidate["matched_evidence"],
+            serde_json::json!([token])
+        );
+    }
+    let kernelsu = candidates
+        .iter()
+        .find(|candidate| candidate["id"] == "kernelsu")
+        .unwrap();
+    assert_eq!(kernelsu["state"], "none");
+    assert_eq!(kernelsu["matched_evidence"], serde_json::json!([]));
+}
+
+#[test]
+fn root_detect_accepts_no_evidence_and_deduplicates_tokens() {
+    let (exit, reply) = invoke(&["root", "detect"], b"");
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["result"]["kind"], "root_detection");
+    assert_eq!(reply["result"]["ambiguous"], false);
+    assert!(reply["result"]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|candidate| candidate["state"] == "none"
+            && candidate["matched_evidence"] == serde_json::json!([])));
+
+    let (exit, reply) = invoke(
+        &["root", "detect", "kernelsu:manager", "kernelsu:manager"],
+        b"",
+    );
+    assert_eq!(exit, Some(0));
+    let kernelsu = reply["result"]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == "kernelsu")
+        .unwrap();
+    assert_eq!(kernelsu["state"], "asserted");
+    assert_eq!(
+        kernelsu["matched_evidence"],
+        serde_json::json!(["kernelsu:manager"])
+    );
+}
+
+#[test]
+fn root_detect_rejects_unknown_evidence_and_config_stdin() {
+    let (exit, reply) = invoke(&["root", "detect", "magisk:unknown"], b"");
+    assert_eq!(exit, Some(2));
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["error"]["code"], "unknown_evidence");
+    assert!(reply.get("result").is_none());
+
+    let (exit, reply) = invoke(
+        &["--config-stdin", "root", "detect", "magisk:manager"],
+        b"",
+    );
+    assert_eq!(exit, Some(2));
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["error"]["code"], "invalid_command");
+    assert!(reply.get("result").is_none());
+}

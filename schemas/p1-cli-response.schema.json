@@ -50,6 +50,9 @@
             },
             {
               "$ref": "#/$defs/plan"
+            },
+            {
+              "$ref": "#/$defs/root_detection"
             }
           ]
         }
@@ -218,6 +221,7 @@
             "invalid_config",
             "conflicting_config",
             "unknown_feature",
+            "unknown_evidence",
             "invalid_command"
           ]
         },
@@ -468,6 +472,146 @@
             "properties": {
               "requires_reboot": {
                 "const": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "root_candidate": {
+      "type": "object",
+      "required": [
+        "id",
+        "matched_evidence",
+        "state"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "enum": [
+            "kernelsu",
+            "kernelsu-next",
+            "sukisu-nova",
+            "sukisu-ultra",
+            "resukisu",
+            "bakasu",
+            "kowsu-pro",
+            "magisk",
+            "apatch"
+          ]
+        },
+        "matched_evidence": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$"
+          }
+        },
+        "state": {
+          "enum": [
+            "asserted",
+            "none"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "asserted"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "matched_evidence": {
+                "minItems": 1
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "matched_evidence": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "root_detection": {
+      "description": "Caller-asserted root evidence classification. Markers are opaque allowlisted assertions, not probed paths, packages, processes or runtime state; states never claim installed or active.",
+      "type": "object",
+      "required": [
+        "kind",
+        "ambiguous",
+        "runtime_probe_performed",
+        "candidates"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "root_detection"
+        },
+        "ambiguous": {
+          "type": "boolean"
+        },
+        "runtime_probe_performed": {
+          "const": false
+        },
+        "candidates": {
+          "type": "array",
+          "minItems": 9,
+          "maxItems": 9,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/root_candidate"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "ambiguous": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "candidates": {
+                "contains": {
+                  "properties": {
+                    "state": {
+                      "const": "asserted"
+                    }
+                  },
+                  "required": [
+                    "state"
+                  ]
+                },
+                "minContains": 2
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "candidates": {
+                "contains": {
+                  "properties": {
+                    "state": {
+                      "const": "asserted"
+                    }
+                  },
+                  "required": [
+                    "state"
+                  ]
+                },
+                "minContains": 0,
+                "maxContains": 1
               }
             }
           }

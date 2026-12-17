@@ -45,6 +45,9 @@ class SchemaContractTest(unittest.TestCase):
              b"CONFIG_F2FS_FS_LZ4=y\n# CONFIG_F2FS_FS_COMPRESSION is not set\n"),
             (["--config-stdin", "plan", "memory.zram_writeback"],
              b"CONFIG_ZRAM_WRITEBACK=y\n# CONFIG_ZRAM is not set\n"),
+            (["root", "detect"], b""),
+            (["root", "detect", "magisk:manager", "apatch:modules"], b""),
+            (["root", "detect", "kernelsu:manager", "kernelsu:manager"], b""),
         ]:
             with self.subTest(args=args):
                 p, response = invoke(args, data)
@@ -63,6 +66,8 @@ class SchemaContractTest(unittest.TestCase):
             (["--config-stdin", "capabilities"], b"CONFIG_KVM=YES\n", "invalid_config"),
             (["--config-stdin", "capabilities"], b"CONFIG_KVM=y\nCONFIG_KVM=n\n", "conflicting_config"),
             (["--config-stdin", "capabilities"], b" " * (1024 * 1024 + 1), "input_too_large"),
+            (["root", "detect", "magisk:unknown"], b"", "unknown_evidence"),
+            (["--config-stdin", "root", "detect", "magisk:manager"], b"", "invalid_command"),
         ]:
             with self.subTest(code=code):
                 p, response = invoke(args, data)
@@ -96,6 +101,24 @@ class SchemaContractTest(unittest.TestCase):
                     changed = copy.deepcopy(response)
                     changed["result"][field] = value
                     self.assertFalse(VALIDATOR.is_valid(changed))
+
+    def test_root_detection_rejects_runtime_and_ambiguity_claims(self):
+        _, single = invoke(["root", "detect", "magisk:manager"])
+        _, ambiguous = invoke(["root", "detect", "magisk:manager", "apatch:modules"])
+        VALIDATOR.validate(single)
+        VALIDATOR.validate(ambiguous)
+        for response in (single, ambiguous):
+            for field, value in [("runtime_probe_performed", True),
+                                 ("ambiguous", not response["result"]["ambiguous"])]:
+                changed = copy.deepcopy(response)
+                changed["result"][field] = value
+                self.assertFalse(VALIDATOR.is_valid(changed), (field, value))
+        for response in (single, ambiguous):
+            for candidate in response["result"]["candidates"]:
+                for state in ("installed", "active"):
+                    changed = copy.deepcopy(response)
+                    changed["result"]["candidates"][0]["state"] = state
+                    self.assertFalse(VALIDATOR.is_valid(changed), state)
 
     def test_rejects_false_runtime_and_mixed_envelopes(self):
         _, response = invoke(["feature", "get", "vm.kvm"])
