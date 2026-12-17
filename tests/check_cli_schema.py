@@ -48,6 +48,16 @@ class SchemaContractTest(unittest.TestCase):
             (["root", "detect"], b""),
             (["root", "detect", "magisk:manager", "apatch:modules"], b""),
             (["root", "detect", "kernelsu:manager", "kernelsu:manager"], b""),
+            (["root", "profile", "--uid", "1000", "--gid", "1000",
+              "--groups", "2000,1000,1000",
+              "--capabilities", "CAP_NET_RAW,CAP_NET_ADMIN,CAP_NET_RAW",
+              "--selinux-context", "u:r:su:s0-s15:c0,c1",
+              "--framework", "magisk"], b""),
+            (["root", "profile", "--uid", "4294967296", "--gid", "-1",
+              "--groups", "10,10,not-a-number",
+              "--capabilities", "CAP_NOT_REAL,CAP_NET_RAW",
+              "--selinux-context", "u:r:su:s99",
+              "--framework", "unknown"], b""),
         ]:
             with self.subTest(args=args):
                 p, response = invoke(args, data)
@@ -68,6 +78,9 @@ class SchemaContractTest(unittest.TestCase):
             (["--config-stdin", "capabilities"], b" " * (1024 * 1024 + 1), "input_too_large"),
             (["root", "detect", "magisk:unknown"], b"", "unknown_evidence"),
             (["--config-stdin", "root", "detect", "magisk:manager"], b"", "invalid_command"),
+            (["root", "profile", "--unknown", "x"], b"", "invalid_command"),
+            (["root", "profile", "--uid"], b"", "invalid_command"),
+            (["--config-stdin", "root", "profile", "--uid", "0"], b"", "invalid_command"),
         ]:
             with self.subTest(code=code):
                 p, response = invoke(args, data)
@@ -119,6 +132,56 @@ class SchemaContractTest(unittest.TestCase):
                     changed = copy.deepcopy(response)
                     changed["result"]["candidates"][0]["state"] = state
                     self.assertFalse(VALIDATOR.is_valid(changed), state)
+
+    def test_root_profile_rejects_apply_runtime_and_validity_claims(self):
+        valid_args = [
+            "root", "profile",
+            "--uid", "1000", "--gid", "1000",
+            "--groups", "2000,1000,1000",
+            "--capabilities", "CAP_NET_RAW,CAP_NET_ADMIN",
+            "--selinux-context", "u:r:su:s0",
+            "--framework", "magisk",
+        ]
+        invalid_args = [
+            "root", "profile",
+            "--uid", "4294967296", "--gid", "-1",
+            "--groups", "10,not-a-number",
+            "--capabilities", "CAP_NOT_REAL",
+            "--selinux-context", "u:r:su:s99",
+            "--framework", "unknown",
+        ]
+        _, valid = invoke(valid_args)
+        _, invalid = invoke(invalid_args)
+        for response in (valid, invalid):
+            self.assertTrue(response["ok"])
+            VALIDATOR.validate(response)
+        for field, value in [("applied", True),
+                             ("runtime_probe_performed", True)]:
+            with self.subTest(field=field):
+                changed = copy.deepcopy(valid)
+                changed["result"][field] = value
+                self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["valid"] = False
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(invalid)
+        changed["result"]["valid"] = True
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["issues"].append({
+            "field": "uid",
+            "code": "invalid_number",
+            "message": "tampered",
+        })
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        for field, value in [("uid", 4294967296),
+                             ("framework", "unknown"),
+                             ("capabilities", ["CAP_NOT_REAL"]),
+                             ("selinux_context", "u:r:su:s99")]:
+            with self.subTest(tampered_field=field):
+                changed = copy.deepcopy(valid)
+                changed["result"]["profile"][field] = value
+                self.assertFalse(VALIDATOR.is_valid(changed))
 
     def test_rejects_false_runtime_and_mixed_envelopes(self):
         _, response = invoke(["feature", "get", "vm.kvm"])

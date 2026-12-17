@@ -53,6 +53,9 @@
             },
             {
               "$ref": "#/$defs/root_detection"
+            },
+            {
+              "$ref": "#/$defs/root_profile_validation"
             }
           ]
         }
@@ -612,6 +615,219 @@
                 },
                 "minContains": 0,
                 "maxContains": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "root_profile_issue": {
+      "type": "object",
+      "required": [
+        "field",
+        "code",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "enum": [
+            "uid",
+            "gid",
+            "groups",
+            "capabilities",
+            "selinux_context",
+            "framework"
+          ]
+        },
+        "code": {
+          "enum": [
+            "invalid_number",
+            "out_of_range",
+            "too_many_groups",
+            "unknown_capability",
+            "invalid_selinux_context",
+            "unknown_framework"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "root_profile_echo": {
+      "description": "Normalized echo of caller-supplied fields. Null means the field was absent or failed validation; groups and capabilities are sorted and deduplicated.",
+      "type": "object",
+      "required": [
+        "uid",
+        "gid",
+        "groups",
+        "capabilities",
+        "selinux_context",
+        "framework"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "gid": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "groups": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "CAP_CHOWN",
+              "CAP_DAC_OVERRIDE",
+              "CAP_DAC_READ_SEARCH",
+              "CAP_FOWNER",
+              "CAP_FSETID",
+              "CAP_KILL",
+              "CAP_SETGID",
+              "CAP_SETUID",
+              "CAP_SETPCAP",
+              "CAP_LINUX_IMMUTABLE",
+              "CAP_NET_BIND_SERVICE",
+              "CAP_NET_BROADCAST",
+              "CAP_NET_ADMIN",
+              "CAP_NET_RAW",
+              "CAP_IPC_LOCK",
+              "CAP_IPC_OWNER",
+              "CAP_SYS_MODULE",
+              "CAP_SYS_RAWIO",
+              "CAP_SYS_CHROOT",
+              "CAP_SYS_PTRACE",
+              "CAP_SYS_PACCT",
+              "CAP_SYS_ADMIN",
+              "CAP_SYS_BOOT",
+              "CAP_SYS_NICE",
+              "CAP_SYS_RESOURCE",
+              "CAP_SYS_TIME",
+              "CAP_SYS_TTY_CONFIG",
+              "CAP_MKNOD",
+              "CAP_LEASE",
+              "CAP_AUDIT_WRITE",
+              "CAP_AUDIT_CONTROL",
+              "CAP_SETFCAP",
+              "CAP_MAC_OVERRIDE",
+              "CAP_MAC_ADMIN",
+              "CAP_SYSLOG",
+              "CAP_WAKE_ALARM",
+              "CAP_BLOCK_SUSPEND",
+              "CAP_AUDIT_READ",
+              "CAP_PERFMON",
+              "CAP_BPF",
+              "CAP_CHECKPOINT_RESTORE"
+            ]
+          }
+        },
+        "selinux_context": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^u:r:[A-Za-z0-9_]+:s(?:[0-9]|1[0-5])(?:-s(?:[0-9]|1[0-5]))?(?::c[0-9]+(?:,c[0-9]+)*)*$"
+        },
+        "framework": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "kernelsu",
+            "kernelsu-next",
+            "sukisu-nova",
+            "sukisu-ultra",
+            "resukisu",
+            "bakasu",
+            "kowsu-pro",
+            "magisk",
+            "apatch",
+            null
+          ]
+        }
+      }
+    },
+    "root_profile_validation": {
+      "description": "Pure read-only validation of a caller-supplied root profile description. No filesystem, process, network or device probing is performed, nothing is applied, and device validity is not claimed.",
+      "type": "object",
+      "required": [
+        "kind",
+        "applied",
+        "runtime_probe_performed",
+        "valid",
+        "profile",
+        "issues"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "root_profile_validation"
+        },
+        "applied": {
+          "const": false
+        },
+        "runtime_probe_performed": {
+          "const": false
+        },
+        "valid": {
+          "type": "boolean"
+        },
+        "profile": {
+          "$ref": "#/$defs/root_profile_echo"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/root_profile_issue"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "valid": {
+                "const": true
+              }
+            },
+            "required": [
+              "valid"
+            ]
+          },
+          "then": {
+            "properties": {
+              "issues": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "issues": {
+                "minItems": 1
               }
             }
           }

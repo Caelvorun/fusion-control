@@ -275,7 +275,7 @@ impl ProbeError {
             Self::UnknownFeature => "The feature ID is not in this registry.",
             Self::UnknownEvidence => "An evidence token is not in the root detection allowlist.",
             Self::InvalidCommand => {
-                "Use status, capabilities, feature get ID, plan ID or root detect [EVIDENCE...]. Config queries accept --config-stdin."
+                "Use status, capabilities, feature get ID, plan ID, root detect [EVIDENCE...] or root profile [--uid N] [--gid N] [--groups LIST] [--capabilities LIST] [--selinux-context CTX] [--framework ID]. Config queries accept --config-stdin."
             }
         }
     }
@@ -737,6 +737,331 @@ pub fn classify_root_evidence(evidence: &[&str]) -> Result<RootDetection, ProbeE
     })
 }
 
+/// Maximum number of unique supplementary groups accepted in one profile.
+pub const MAX_ROOT_PROFILE_GROUPS: usize = 64;
+
+/// Fixed Linux capability allowlist. Entries are exact names with the
+/// canonical `CAP_` prefix; this is a syntax allowlist, not a claim that a
+/// device kernel grants any of them.
+const ROOT_PROFILE_CAPABILITIES: [&str; 41] = [
+    "CAP_CHOWN",
+    "CAP_DAC_OVERRIDE",
+    "CAP_DAC_READ_SEARCH",
+    "CAP_FOWNER",
+    "CAP_FSETID",
+    "CAP_KILL",
+    "CAP_SETGID",
+    "CAP_SETUID",
+    "CAP_SETPCAP",
+    "CAP_LINUX_IMMUTABLE",
+    "CAP_NET_BIND_SERVICE",
+    "CAP_NET_BROADCAST",
+    "CAP_NET_ADMIN",
+    "CAP_NET_RAW",
+    "CAP_IPC_LOCK",
+    "CAP_IPC_OWNER",
+    "CAP_SYS_MODULE",
+    "CAP_SYS_RAWIO",
+    "CAP_SYS_CHROOT",
+    "CAP_SYS_PTRACE",
+    "CAP_SYS_PACCT",
+    "CAP_SYS_ADMIN",
+    "CAP_SYS_BOOT",
+    "CAP_SYS_NICE",
+    "CAP_SYS_RESOURCE",
+    "CAP_SYS_TIME",
+    "CAP_SYS_TTY_CONFIG",
+    "CAP_MKNOD",
+    "CAP_LEASE",
+    "CAP_AUDIT_WRITE",
+    "CAP_AUDIT_CONTROL",
+    "CAP_SETFCAP",
+    "CAP_MAC_OVERRIDE",
+    "CAP_MAC_ADMIN",
+    "CAP_SYSLOG",
+    "CAP_WAKE_ALARM",
+    "CAP_BLOCK_SUSPEND",
+    "CAP_AUDIT_READ",
+    "CAP_PERFMON",
+    "CAP_BPF",
+    "CAP_CHECKPOINT_RESTORE",
+];
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RootProfileInput<'a> {
+    pub uid: Option<&'a str>,
+    pub gid: Option<&'a str>,
+    /// Comma-separated supplementary groups. Empty or absent means none.
+    pub groups: Option<&'a str>,
+    /// Comma-separated capability names with the `CAP_` prefix.
+    pub capabilities: Option<&'a str>,
+    pub selinux_context: Option<&'a str>,
+    pub framework: Option<&'a str>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootProfileIssue {
+    pub field: &'static str,
+    pub code: &'static str,
+    pub message: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootProfileEcho {
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+    pub groups: Vec<u32>,
+    pub capabilities: Vec<&'static str>,
+    pub selinux_context: Option<String>,
+    pub framework: Option<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootProfileValidation {
+    pub kind: &'static str,
+    pub applied: bool,
+    pub runtime_probe_performed: bool,
+    pub valid: bool,
+    pub profile: RootProfileEcho,
+    pub issues: Vec<RootProfileIssue>,
+}
+
+fn push_profile_issue(
+    issues: &mut Vec<RootProfileIssue>,
+    field: &'static str,
+    code: &'static str,
+    message: &'static str,
+) {
+    issues.push(RootProfileIssue {
+        field,
+        code,
+        message,
+    });
+}
+
+fn parse_profile_id(value: &str) -> Result<u32, &'static str> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("invalid_number");
+    }
+    let mut parsed: u64 = 0;
+    for digit in value.bytes() {
+        parsed = parsed
+            .checked_mul(10)
+            .and_then(|current| current.checked_add(u64::from(digit - b'0')))
+            .ok_or("out_of_range")?;
+    }
+    u32::try_from(parsed).map_err(|_| "out_of_range")
+}
+
+fn profile_id_message(code: &'static str) -> &'static str {
+    match code {
+        "out_of_range" => "Numeric ID must be within 0..=4294967295.",
+        _ => "Numeric ID must be a non-negative decimal integer.",
+    }
+}
+
+fn parse_profile_id_field(
+    field: &'static str,
+    raw: Option<&str>,
+    issues: &mut Vec<RootProfileIssue>,
+) -> Option<u32> {
+    let raw = raw?;
+    match parse_profile_id(raw) {
+        Ok(value) => Some(value),
+        Err(code) => {
+            push_profile_issue(issues, field, code, profile_id_message(code));
+            None
+        }
+    }
+}
+
+fn parse_profile_groups(raw: Option<&str>, issues: &mut Vec<RootProfileIssue>) -> Vec<u32> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    let mut groups = Vec::new();
+    for token in raw.split(',') {
+        match parse_profile_id(token) {
+            Ok(value) => groups.push(value),
+            Err(code) => {
+                push_profile_issue(issues, "groups", code, profile_id_message(code));
+            }
+        }
+    }
+    groups.sort_unstable();
+    groups.dedup();
+    if groups.len() > MAX_ROOT_PROFILE_GROUPS {
+        push_profile_issue(
+            issues,
+            "groups",
+            "too_many_groups",
+            "At most 64 unique supplementary groups are accepted.",
+        );
+    }
+    groups
+}
+
+fn parse_profile_capabilities(
+    raw: Option<&str>,
+    issues: &mut Vec<RootProfileIssue>,
+) -> Vec<&'static str> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    let mut capabilities = Vec::new();
+    for token in raw.split(',') {
+        let canonical = ROOT_PROFILE_CAPABILITIES
+            .iter()
+            .copied()
+            .find(|candidate| *candidate == token);
+        match canonical {
+            Some(capability) => {
+                if !capabilities.contains(&capability) {
+                    capabilities.push(capability);
+                }
+            }
+            None => {
+                push_profile_issue(
+                    issues,
+                    "capabilities",
+                    "unknown_capability",
+                    "Capability must be an exact Linux name with the CAP_ prefix.",
+                );
+            }
+        }
+    }
+    capabilities.sort_unstable();
+    capabilities
+}
+
+fn valid_selinux_sensitivity(value: &str) -> bool {
+    let Some(number) = value.strip_prefix('s') else {
+        return false;
+    };
+    if number.is_empty()
+        || (number.starts_with('0') && number.len() > 1)
+        || !number.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return false;
+    }
+    matches!(number.parse::<u8>(), Ok(level) if level <= 15)
+}
+
+fn valid_selinux_level(value: &str) -> bool {
+    let Some((low, high)) = value.split_once('-') else {
+        return valid_selinux_sensitivity(value);
+    };
+    if high.contains('-') {
+        return false;
+    }
+    valid_selinux_sensitivity(low) && valid_selinux_sensitivity(high)
+}
+
+fn valid_selinux_type(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
+fn valid_selinux_categories(value: &str) -> bool {
+    !value.is_empty()
+        && value.split(',').all(|category| {
+            let Some(number) = category.strip_prefix('c') else {
+                return false;
+            };
+            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+/// Strict syntax check for `u:r:<type>:s0[-s15][:c...]`. This never looks up
+/// or claims that the SELinux user, role, type, level or categories exist on
+/// any device.
+fn valid_selinux_context(value: &str) -> bool {
+    if value.is_empty()
+        || value
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return false;
+    }
+    let segments: Vec<&str> = value.split(':').collect();
+    if segments.len() < 4 {
+        return false;
+    }
+    if segments[0] != "u" || segments[1] != "r" {
+        return false;
+    }
+    if !valid_selinux_type(segments[2]) || !valid_selinux_level(segments[3]) {
+        return false;
+    }
+    segments[4..]
+        .iter()
+        .all(|segment| valid_selinux_categories(segment))
+}
+
+fn canonical_root_framework(value: &str) -> Option<&'static str> {
+    ROOT_FRAMEWORKS
+        .iter()
+        .find(|framework| framework.id == value)
+        .map(|framework| framework.id)
+}
+
+/// Validates a caller-supplied root profile description. This is a pure syntax
+/// and allowlist check: it does not read files, inspect processes, query the
+/// network, apply anything or claim any value is valid on a device.
+pub fn validate_root_profile(input: &RootProfileInput<'_>) -> RootProfileValidation {
+    let mut issues = Vec::new();
+    let uid = parse_profile_id_field("uid", input.uid, &mut issues);
+    let gid = parse_profile_id_field("gid", input.gid, &mut issues);
+    let groups = parse_profile_groups(input.groups, &mut issues);
+    let capabilities = parse_profile_capabilities(input.capabilities, &mut issues);
+    let selinux_context = match input.selinux_context {
+        Some(raw) if valid_selinux_context(raw) => Some(raw.to_owned()),
+        Some(_) => {
+            push_profile_issue(
+                &mut issues,
+                "selinux_context",
+                "invalid_selinux_context",
+                "SELinux context must match u:r:<type>:s0[-s15][:c...].",
+            );
+            None
+        }
+        None => None,
+    };
+    let framework = match input.framework {
+        Some(raw) => match canonical_root_framework(raw) {
+            Some(id) => Some(id),
+            None => {
+                push_profile_issue(
+                    &mut issues,
+                    "framework",
+                    "unknown_framework",
+                    "Framework must be one of the nine root.detect framework IDs.",
+                );
+                None
+            }
+        },
+        None => None,
+    };
+    let valid = issues.is_empty();
+    RootProfileValidation {
+        kind: "root_profile_validation",
+        applied: false,
+        runtime_probe_performed: false,
+        valid,
+        profile: RootProfileEcho {
+            uid,
+            gid,
+            groups,
+            capabilities,
+            selinux_context,
+            framework,
+        },
+        issues,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1154,5 +1479,175 @@ mod tests {
                 all_tokens.push(*token);
             }
         }
+    }
+
+    #[test]
+    fn root_profile_full_valid_profile_is_normalized_without_applying() {
+        let input = RootProfileInput {
+            uid: Some("1000"),
+            gid: Some("1000"),
+            groups: Some("2000,1000,1000"),
+            capabilities: Some("CAP_NET_RAW,CAP_NET_ADMIN,CAP_NET_RAW"),
+            selinux_context: Some("u:r:su:s0-s15:c0,c1"),
+            framework: Some("magisk"),
+        };
+        let result = validate_root_profile(&input);
+        assert!(result.valid);
+        assert!(result.issues.is_empty());
+        assert_eq!(result.kind, "root_profile_validation");
+        assert!(!result.applied);
+        assert!(!result.runtime_probe_performed);
+        assert_eq!(result.profile.uid, Some(1000));
+        assert_eq!(result.profile.gid, Some(1000));
+        assert_eq!(result.profile.groups, vec![1000, 2000]);
+        assert_eq!(
+            result.profile.capabilities,
+            vec!["CAP_NET_ADMIN", "CAP_NET_RAW"]
+        );
+        assert_eq!(
+            result.profile.selinux_context.as_deref(),
+            Some("u:r:su:s0-s15:c0,c1")
+        );
+        assert_eq!(result.profile.framework, Some("magisk"));
+    }
+
+    #[test]
+    fn root_profile_rejects_uid_overflow_negative_and_non_numeric() {
+        for (raw, code) in [
+            ("4294967296", "out_of_range"),
+            ("999999999999999999999999999999999999999", "out_of_range"),
+            ("-1", "invalid_number"),
+            ("1_000", "invalid_number"),
+            ("", "invalid_number"),
+        ] {
+            let input = RootProfileInput {
+                uid: Some(raw),
+                ..RootProfileInput::default()
+            };
+            let result = validate_root_profile(&input);
+            assert!(!result.valid, "{raw:?}");
+            assert_eq!(result.profile.uid, None, "{raw:?}");
+            assert_eq!(result.issues.len(), 1, "{raw:?}");
+            assert_eq!(result.issues[0].field, "uid", "{raw:?}");
+            assert_eq!(result.issues[0].code, code, "{raw:?}");
+        }
+        let maximum = validate_root_profile(&RootProfileInput {
+            uid: Some("4294967295"),
+            ..RootProfileInput::default()
+        });
+        assert!(maximum.valid);
+        assert_eq!(maximum.profile.uid, Some(u32::MAX));
+    }
+
+    #[test]
+    fn root_profile_deduplicates_and_sorts_groups() {
+        let result = validate_root_profile(&RootProfileInput {
+            groups: Some("30,10,20,10,30,20"),
+            ..RootProfileInput::default()
+        });
+        assert!(result.valid);
+        assert!(result.issues.is_empty());
+        assert_eq!(result.profile.groups, vec![10, 20, 30]);
+    }
+
+    #[test]
+    fn root_profile_reports_unknown_capabilities_and_keeps_known_ones() {
+        let result = validate_root_profile(&RootProfileInput {
+            capabilities: Some("CAP_NET_RAW,CAP_NOT_REAL,CAP_NET_RAW"),
+            ..RootProfileInput::default()
+        });
+        assert!(!result.valid);
+        assert_eq!(result.profile.capabilities, vec!["CAP_NET_RAW"]);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "capabilities");
+        assert_eq!(result.issues[0].code, "unknown_capability");
+    }
+
+    #[test]
+    fn root_profile_requires_the_cap_prefix() {
+        let result = validate_root_profile(&RootProfileInput {
+            capabilities: Some("NET_ADMIN"),
+            ..RootProfileInput::default()
+        });
+        assert!(!result.valid);
+        assert!(result.profile.capabilities.is_empty());
+        assert_eq!(result.issues[0].code, "unknown_capability");
+    }
+
+    #[test]
+    fn root_profile_rejects_selinux_context_with_missing_segments() {
+        for context in ["", "u:r:su", "u:r::s0", "u:r:su:", ":r:su:s0"] {
+            let result = validate_root_profile(&RootProfileInput {
+                selinux_context: Some(context),
+                ..RootProfileInput::default()
+            });
+            assert!(!result.valid, "{context:?}");
+            assert_eq!(result.profile.selinux_context, None, "{context:?}");
+            assert_eq!(
+                result.issues[0].code, "invalid_selinux_context",
+                "{context:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn root_profile_rejects_selinux_context_with_bad_level_or_whitespace() {
+        for context in [
+            "u:r:su:s16",
+            "u:r:su:s0-s16",
+            "u:r:su:s0:s1",
+            "u:r:su:s0 ",
+            "u:r:su\ts0",
+            "system_u:r:su:s0",
+            "u:object_r:su:s0",
+        ] {
+            let result = validate_root_profile(&RootProfileInput {
+                selinux_context: Some(context),
+                ..RootProfileInput::default()
+            });
+            assert!(!result.valid, "{context:?}");
+            assert_eq!(
+                result.issues[0].code, "invalid_selinux_context",
+                "{context:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn root_profile_rejects_unknown_frameworks_and_accepts_the_nine_ids() {
+        let unknown = validate_root_profile(&RootProfileInput {
+            framework: Some("superuser"),
+            ..RootProfileInput::default()
+        });
+        assert!(!unknown.valid);
+        assert_eq!(unknown.profile.framework, None);
+        assert_eq!(unknown.issues[0].field, "framework");
+        assert_eq!(unknown.issues[0].code, "unknown_framework");
+
+        for framework in ROOT_FRAMEWORKS {
+            let result = validate_root_profile(&RootProfileInput {
+                framework: Some(framework.id),
+                ..RootProfileInput::default()
+            });
+            assert!(result.valid, "{}", framework.id);
+            assert_eq!(result.profile.framework, Some(framework.id));
+        }
+    }
+
+    #[test]
+    fn root_profile_rejects_more_than_64_unique_groups() {
+        let groups: Vec<String> = (0..=MAX_ROOT_PROFILE_GROUPS as u32)
+            .map(|value| value.to_string())
+            .collect();
+        let raw = groups.join(",");
+        let result = validate_root_profile(&RootProfileInput {
+            groups: Some(raw.as_str()),
+            ..RootProfileInput::default()
+        });
+        assert!(!result.valid);
+        assert_eq!(result.profile.groups.len(), MAX_ROOT_PROFILE_GROUPS + 1);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "groups");
+        assert_eq!(result.issues[0].code, "too_many_groups");
     }
 }

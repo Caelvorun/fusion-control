@@ -1,10 +1,47 @@
 use fusion_control::{
-    capabilities, classify_root_evidence, feature, plan, registered_capabilities, ProbeError,
-    MAX_CONFIG_BYTES, SCHEMA_VERSION,
+    capabilities, classify_root_evidence, feature, plan, registered_capabilities,
+    validate_root_profile, ProbeError, RootProfileInput, MAX_CONFIG_BYTES, SCHEMA_VERSION,
 };
 use serde_json::{json, Value};
 use std::io::{self, Read};
 use std::process::ExitCode;
+
+#[derive(Default)]
+struct RootProfileArgs {
+    uid: Option<String>,
+    gid: Option<String>,
+    groups: Option<String>,
+    capabilities: Option<String>,
+    selinux_context: Option<String>,
+    framework: Option<String>,
+}
+
+fn parse_root_profile_args(args: &[String]) -> Result<RootProfileArgs, ProbeError> {
+    let mut parsed = RootProfileArgs::default();
+    let mut iter = args.iter();
+    while let Some(flag) = iter.next() {
+        let slot = match flag.as_str() {
+            "--uid" => &mut parsed.uid,
+            "--gid" => &mut parsed.gid,
+            "--groups" => &mut parsed.groups,
+            "--capabilities" => &mut parsed.capabilities,
+            "--selinux-context" => &mut parsed.selinux_context,
+            "--framework" => &mut parsed.framework,
+            _ => return Err(ProbeError::InvalidCommand),
+        };
+        if slot.is_some() {
+            return Err(ProbeError::InvalidCommand);
+        }
+        let Some(value) = iter.next() else {
+            return Err(ProbeError::InvalidCommand);
+        };
+        if value.starts_with("--") {
+            return Err(ProbeError::InvalidCommand);
+        }
+        *slot = Some(value.clone());
+    }
+    Ok(parsed)
+}
 
 fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
     let (read_config, args) = if args.first().is_some_and(|arg| arg == "--config-stdin") {
@@ -26,6 +63,7 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
         Feature(&'a str),
         Plan(&'a [String]),
         RootDetect(&'a [String]),
+        RootProfile(RootProfileArgs),
     }
     let target = match args {
         [only] if only == "capabilities" => Target::Capabilities,
@@ -35,6 +73,12 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
                 return Err(ProbeError::InvalidCommand);
             }
             Target::RootDetect(rest)
+        }
+        [first, second, rest @ ..] if first == "root" && second == "profile" => {
+            if read_config || rest.iter().any(|arg| arg == "--config-stdin") {
+                return Err(ProbeError::InvalidCommand);
+            }
+            Target::RootProfile(parse_root_profile_args(rest)?)
         }
         [first, rest @ ..] if first == "plan" => {
             if rest.is_empty() {
@@ -64,6 +108,17 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
         Target::RootDetect(evidence) => {
             let evidence: Vec<&str> = evidence.iter().map(String::as_str).collect();
             json!(classify_root_evidence(&evidence)?)
+        }
+        Target::RootProfile(profile) => {
+            let input = RootProfileInput {
+                uid: profile.uid.as_deref(),
+                gid: profile.gid.as_deref(),
+                groups: profile.groups.as_deref(),
+                capabilities: profile.capabilities.as_deref(),
+                selinux_context: profile.selinux_context.as_deref(),
+                framework: profile.framework.as_deref(),
+            };
+            json!(validate_root_profile(&input))
         }
     })
 }
