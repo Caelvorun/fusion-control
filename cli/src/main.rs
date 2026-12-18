@@ -1,7 +1,7 @@
 use fusion_control::{
     capabilities, classify_root_evidence, feature, plan, registered_capabilities,
-    validate_root_extensions, validate_root_grants, validate_root_modules,
-    validate_root_profile, ProbeError, RootProfileInput, MAX_CONFIG_BYTES, SCHEMA_VERSION,
+    validate_root_extensions, validate_root_grants, validate_root_modules, validate_root_profile,
+    ProbeError, RootProfileInput, MAX_CONFIG_BYTES, SCHEMA_VERSION,
 };
 use serde_json::{json, Value};
 use std::io::{self, Read};
@@ -237,11 +237,8 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
         Target::RootExtensions(extensions) => {
             let extension_specs: Vec<&str> =
                 extensions.extensions.iter().map(String::as_str).collect();
-            let capability_specs: Vec<&str> = extensions
-                .capabilities
-                .iter()
-                .map(String::as_str)
-                .collect();
+            let capability_specs: Vec<&str> =
+                extensions.capabilities.iter().map(String::as_str).collect();
             json!(validate_root_extensions(
                 &extension_specs,
                 &capability_specs

@@ -1727,12 +1727,8 @@ pub const MAX_ROOT_EXTENSION_ID_LEN: usize = 64;
 pub const MAX_ROOT_EXTENSION_CAPABILITIES: usize = 512;
 
 const ROOT_EXTENSION_STATES: [&str; 3] = ["enabled", "disabled", "unknown"];
-const ROOT_EXTENSION_CAPABILITIES: [&str; 4] = [
-    "susfs",
-    "mount-lifecycle",
-    "blacklist",
-    "security-log",
-];
+const ROOT_EXTENSION_CAPABILITIES: [&str; 4] =
+    ["susfs", "mount-lifecycle", "blacklist", "security-log"];
 
 #[derive(Debug, Serialize)]
 pub struct RootExtensionIssue {
@@ -1802,9 +1798,7 @@ fn valid_root_extension_id(value: &str) -> bool {
             .first()
             .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
         && value.bytes().all(|byte| {
-            byte.is_ascii_lowercase()
-                || byte.is_ascii_digit()
-                || matches!(byte, b'_' | b'-')
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
         })
 }
 

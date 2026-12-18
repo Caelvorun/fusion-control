@@ -895,10 +895,28 @@ fn root_extensions_rejects_unknown_flags_missing_values_and_config_stdin() {
         &["root", "extensions", "--unknown", "x"][..],
         &["root", "extensions", "--extension"][..],
         &["root", "extensions", "--capability"][..],
-        &["root", "extensions", "--extension", "--capability", "a:susfs"][..],
-        &["--config-stdin", "root", "extensions", "--extension", "a:enabled"][..],
+        &[
+            "root",
+            "extensions",
+            "--extension",
+            "--capability",
+            "a:susfs",
+        ][..],
+        &[
+            "--config-stdin",
+            "root",
+            "extensions",
+            "--extension",
+            "a:enabled",
+        ][..],
         &["root", "extensions", "--config-stdin"][..],
-        &["root", "extensions", "--extension", "a:enabled", "--config-stdin"][..],
+        &[
+            "root",
+            "extensions",
+            "--extension",
+            "a:enabled",
+            "--config-stdin",
+        ][..],
     ] {
         let (exit, reply) = invoke(args, b"");
         assert_eq!(exit, Some(2), "{args:?}");
