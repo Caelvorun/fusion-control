@@ -90,6 +90,21 @@ class SchemaContractTest(unittest.TestCase):
               "--capability", "ghost:susfs",
               "--capability", "a:not-real"], b""),
             (["root", "extensions"], b""),
+            (["root", "integration",
+              "--integration", "zeta:linked",
+              "--integration", "alpha:linked",
+              "--integration", "off:unlinked",
+              "--requires", "zeta:manager-interface",
+              "--requires", "alpha:lsposed-status"], b""),
+            (["root", "integration",
+              "--integration", "a:linked",
+              "--integration", "a:unlinked",
+              "--integration", "b:unlinked",
+              "--requires", "a:manager-interface",
+              "--requires", "b:zygisk-status",
+              "--requires", "ghost:lsposed-status",
+              "--requires", "a:teleport"], b""),
+            (["root", "integration"], b""),
         ]:
             with self.subTest(args=args):
                 p, response = invoke(args, data)
@@ -130,6 +145,13 @@ class SchemaContractTest(unittest.TestCase):
             (["--config-stdin", "root", "extensions", "--extension", "a:enabled"], b"", "invalid_command"),
             (["root", "extensions", "--config-stdin"], b"", "invalid_command"),
             (["root", "extensions", "--extension", "a:enabled", "--config-stdin"], b"", "invalid_command"),
+            (["root", "integration", "--unknown", "x"], b"", "invalid_command"),
+            (["root", "integration", "--integration"], b"", "invalid_command"),
+            (["root", "integration", "--requires"], b"", "invalid_command"),
+            (["root", "integration", "--integration", "--requires", "a:lsposed-status"], b"", "invalid_command"),
+            (["--config-stdin", "root", "integration", "--integration", "a:linked"], b"", "invalid_command"),
+            (["root", "integration", "--config-stdin"], b"", "invalid_command"),
+            (["root", "integration", "--integration", "a:linked", "--config-stdin"], b"", "invalid_command"),
         ]:
             with self.subTest(code=code):
                 p, response = invoke(args, data)
@@ -402,6 +424,72 @@ class SchemaContractTest(unittest.TestCase):
         self.assertFalse(VALIDATOR.is_valid(changed))
         changed = copy.deepcopy(valid)
         changed["result"]["capabilities"].append(changed["result"]["capabilities"][0])
+        self.assertFalse(VALIDATOR.is_valid(changed))
+
+    def test_root_integration_rejects_apply_runtime_and_invalid_claims(self):
+        valid_args = [
+            "root", "integration",
+            "--integration", "zeta:linked",
+            "--integration", "alpha:linked",
+            "--integration", "off:unlinked",
+            "--requires", "zeta:manager-interface",
+            "--requires", "alpha:lsposed-status",
+        ]
+        invalid_args = [
+            "root", "integration",
+            "--integration", "a:linked",
+            "--integration", "a:unlinked",
+            "--integration", "b:unlinked",
+            "--requires", "a:manager-interface",
+            "--requires", "b:zygisk-status",
+            "--requires", "ghost:lsposed-status",
+            "--requires", "a:teleport",
+        ]
+        _, valid = invoke(valid_args)
+        _, invalid = invoke(invalid_args)
+        for response in (valid, invalid):
+            self.assertTrue(response["ok"])
+            VALIDATOR.validate(response)
+        for field, value in [("applied", True),
+                             ("runtime_probe_performed", True)]:
+            with self.subTest(field=field):
+                changed = copy.deepcopy(valid)
+                changed["result"][field] = value
+                self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["valid"] = False
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(invalid)
+        changed["result"]["valid"] = True
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["issues"].append({
+            "field": "integrations",
+            "entry": None,
+            "code": "empty_integrations",
+            "message": "tampered",
+        })
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        for field in ("integrations", "linked", "unlinked", "unknown", "requirements"):
+            with self.subTest(tampered_count=field):
+                changed = copy.deepcopy(valid)
+                changed["result"]["counts"][field] = -1
+                self.assertFalse(VALIDATOR.is_valid(changed))
+        for field, value in [("id", "Bad"), ("state", "attached")]:
+            with self.subTest(tampered_integration=field):
+                changed = copy.deepcopy(valid)
+                changed["result"]["integrations"][0][field] = value
+                self.assertFalse(VALIDATOR.is_valid(changed))
+        for field, value in [("id", "Bad"), ("capability", "teleport")]:
+            with self.subTest(tampered_requirement=field):
+                changed = copy.deepcopy(valid)
+                changed["result"]["requirements"][0][field] = value
+                self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["integrations"].append(changed["result"]["integrations"][0])
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["requirements"].append(changed["result"]["requirements"][0])
         self.assertFalse(VALIDATOR.is_valid(changed))
 
     def test_rejects_false_runtime_and_mixed_envelopes(self):
