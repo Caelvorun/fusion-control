@@ -1078,3 +1078,136 @@ fn root_integration_rejects_unknown_flags_missing_values_and_config_stdin() {
         assert!(reply.get("result").is_none(), "{args:?}");
     }
 }
+
+#[test]
+fn root_audit_validates_sorted_and_counts_without_applying() {
+    let (exit, reply) = invoke(
+        &[
+            "root",
+            "audit",
+            "--event",
+            "zeta:system:allowed",
+            "--event",
+            "alpha:authorization:allowed",
+            "--event",
+            "off:module:denied",
+            "--event",
+            "zeta:system:allowed",
+        ],
+        b"",
+    );
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    let result = &reply["result"];
+    assert_eq!(result["kind"], "root_audit_validation");
+    assert_eq!(result["applied"], false);
+    assert_eq!(result["runtime_probe_performed"], false);
+    assert_eq!(result["valid"], true);
+    assert_eq!(result["issues"], serde_json::json!([]));
+    assert_eq!(
+        result["events"],
+        serde_json::json!([
+            {"id": "alpha", "category": "authorization", "outcome": "allowed"},
+            {"id": "off", "category": "module", "outcome": "denied"},
+            {"id": "zeta", "category": "system", "outcome": "allowed"},
+        ])
+    );
+    assert_eq!(
+        result["counts"],
+        serde_json::json!({
+            "events": 3,
+            "allowed": 2,
+            "denied": 1,
+            "error": 0,
+            "unknown": 0,
+        })
+    );
+}
+
+#[test]
+fn root_audit_reports_issues_and_keeps_the_success_envelope() {
+    let (exit, reply) = invoke(
+        &[
+            "root",
+            "audit",
+            "--event",
+            "a:system:allowed",
+            "--event",
+            "a:system:denied",
+            "--event",
+            "b:teleport:allowed",
+            "--event",
+            "c:module:granted",
+            "--event",
+            "Bad:authorization:error",
+        ],
+        b"",
+    );
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    let result = &reply["result"];
+    assert_eq!(result["kind"], "root_audit_validation");
+    assert_eq!(result["applied"], false);
+    assert_eq!(result["runtime_probe_performed"], false);
+    assert_eq!(result["valid"], false);
+    let issues = result["issues"].as_array().unwrap();
+    for (field, entry, code) in [
+        ("outcome", Some(1u64), "conflicting_outcome"),
+        ("category", Some(2), "unknown_category"),
+        ("outcome", Some(3), "unknown_outcome"),
+        ("id", Some(4), "invalid_id"),
+    ] {
+        assert!(
+            issues.iter().any(|issue| {
+                issue["field"] == field && issue["entry"].as_u64() == entry && issue["code"] == code
+            }),
+            "{field} {entry:?} {code}"
+        );
+    }
+    assert_eq!(result["events"].as_array().unwrap().len(), 1);
+    assert_eq!(result["events"][0]["outcome"], "allowed");
+
+    let (exit, reply) = invoke(&["root", "audit"], b"");
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["result"]["valid"], false);
+    assert_eq!(
+        reply["result"]["issues"][0],
+        serde_json::json!({
+            "field": "events",
+            "entry": null,
+            "code": "empty_events",
+            "message": "At least one audit event is required.",
+        })
+    );
+}
+
+#[test]
+fn root_audit_rejects_unknown_flags_missing_values_and_config_stdin() {
+    for args in [
+        &["root", "audit", "--unknown", "x"][..],
+        &["root", "audit", "--event"][..],
+        &["root", "audit", "--event", "--event", "a:system:allowed"][..],
+        &[
+            "--config-stdin",
+            "root",
+            "audit",
+            "--event",
+            "a:system:allowed",
+        ][..],
+        &["root", "audit", "--config-stdin"][..],
+        &[
+            "root",
+            "audit",
+            "--event",
+            "a:system:allowed",
+            "--config-stdin",
+        ][..],
+    ] {
+        let (exit, reply) = invoke(args, b"");
+        assert_eq!(exit, Some(2), "{args:?}");
+        assert_eq!(reply["ok"], false, "{args:?}");
+        assert_eq!(reply["error"]["code"], "invalid_command", "{args:?}");
+        assert!(reply.get("result").is_none(), "{args:?}");
+    }
+}
