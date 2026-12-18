@@ -1,12 +1,7 @@
 use serde::Serialize;
 
 const MAX_KPM_BACKENDS: usize = 16;
-const KPM_BACKEND_IDS: [&str; 4] = [
-    "existing-runtime",
-    "image-patched",
-    "lkm",
-    "native-builtin",
-];
+const KPM_BACKEND_IDS: [&str; 4] = ["existing-runtime", "image-patched", "lkm", "native-builtin"];
 const KPM_BACKEND_STATES: [&str; 4] = ["active", "available", "unavailable", "unknown"];
 
 #[derive(Debug, Serialize)]
