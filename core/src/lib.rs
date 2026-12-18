@@ -2020,6 +2020,304 @@ pub fn validate_root_extensions(
     }
 }
 
+pub const MAX_ROOT_INTEGRATIONS: usize = 128;
+pub const MAX_ROOT_INTEGRATION_ID_LEN: usize = 64;
+pub const MAX_ROOT_INTEGRATION_REQUIREMENTS: usize = 512;
+
+const ROOT_INTEGRATION_STATES: [&str; 3] = ["linked", "unlinked", "unknown"];
+const ROOT_INTEGRATION_CAPABILITIES: [&str; 3] =
+    ["manager-interface", "zygisk-status", "lsposed-status"];
+
+#[derive(Debug, Serialize)]
+pub struct RootIntegrationIssue {
+    pub field: &'static str,
+    /// Index of the offending entry within its own spec list, or `None`
+    /// for list-level issues.
+    pub entry: Option<usize>,
+    pub code: &'static str,
+    pub message: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootIntegrationEcho {
+    pub id: String,
+    pub state: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootIntegrationRequirementEcho {
+    pub id: String,
+    pub capability: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootIntegrationCounts {
+    pub integrations: usize,
+    pub linked: usize,
+    pub unlinked: usize,
+    pub unknown: usize,
+    pub requirements: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootIntegrationValidation {
+    pub kind: &'static str,
+    pub applied: bool,
+    pub runtime_probe_performed: bool,
+    pub valid: bool,
+    pub integrations: Vec<RootIntegrationEcho>,
+    pub requirements: Vec<RootIntegrationRequirementEcho>,
+    pub counts: RootIntegrationCounts,
+    pub issues: Vec<RootIntegrationIssue>,
+}
+
+fn push_integration_issue(
+    issues: &mut Vec<RootIntegrationIssue>,
+    field: &'static str,
+    entry: Option<usize>,
+    code: &'static str,
+    message: &'static str,
+) {
+    issues.push(RootIntegrationIssue {
+        field,
+        entry,
+        code,
+        message,
+    });
+}
+
+/// An integration id is a bounded lowercase ASCII identifier. It is syntax
+/// only and is never interpreted as a package name, path or device object.
+fn valid_root_integration_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_ROOT_INTEGRATION_ID_LEN
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
+}
+
+fn canonical_root_integration_state(value: &str) -> Option<&'static str> {
+    ROOT_INTEGRATION_STATES
+        .iter()
+        .copied()
+        .find(|state| *state == value)
+}
+
+fn canonical_root_integration_capability(value: &str) -> Option<&'static str> {
+    ROOT_INTEGRATION_CAPABILITIES
+        .iter()
+        .copied()
+        .find(|capability| *capability == value)
+}
+
+fn split_integration_pair(raw: &str) -> Option<(&str, &str)> {
+    let mut segments = raw.split(':');
+    match (segments.next(), segments.next(), segments.next()) {
+        (Some(first), Some(second), None) => Some((first, second)),
+        _ => None,
+    }
+}
+
+/// Validates caller-supplied integration descriptors: `id:linked|unlinked|unknown`
+/// integration specs and `id:capability` requirement specs. This is pure syntax
+/// and consistency validation: it performs no filesystem, process, network or
+/// device probing, applies nothing, does not impersonate or bypass any manager,
+/// and claims no integration existence, attachment, loaded state or
+/// device/framework support. Capability tokens are abstract syntax labels from
+/// a fixed allowlist. Identical entries deduplicate; conflicting states for one
+/// id are reported rather than last-wins. A requirement referencing an
+/// undeclared integration or attached to an unlinked integration is an issue.
+pub fn validate_root_integration(
+    integrations: &[&str],
+    requirements: &[&str],
+) -> RootIntegrationValidation {
+    let mut issues = Vec::new();
+    if integrations.is_empty() {
+        push_integration_issue(
+            &mut issues,
+            "integrations",
+            None,
+            "empty_integrations",
+            "At least one integration is required.",
+        );
+    }
+    if integrations.len() > MAX_ROOT_INTEGRATIONS {
+        push_integration_issue(
+            &mut issues,
+            "integrations",
+            None,
+            "too_many_integrations",
+            "At most 128 integrations are accepted.",
+        );
+    }
+    if requirements.len() > MAX_ROOT_INTEGRATION_REQUIREMENTS {
+        push_integration_issue(
+            &mut issues,
+            "requirements",
+            None,
+            "too_many_requirements",
+            "At most 512 requirements are accepted.",
+        );
+    }
+
+    let mut normalized: Vec<RootIntegrationEcho> = Vec::new();
+    for (index, raw) in integrations.iter().enumerate() {
+        let Some((id, state_raw)) = split_integration_pair(raw) else {
+            push_integration_issue(
+                &mut issues,
+                "integration",
+                Some(index),
+                "malformed_integration",
+                "Integration must be id:linked, id:unlinked or id:unknown.",
+            );
+            continue;
+        };
+        let id_ok = valid_root_integration_id(id);
+        if !id_ok {
+            push_integration_issue(
+                &mut issues,
+                "id",
+                Some(index),
+                "invalid_id",
+                "Integration id must be 1-64 lowercase ASCII letters, digits, '_' or '-', starting with a letter or digit.",
+            );
+        }
+        let state = canonical_root_integration_state(state_raw);
+        if state.is_none() {
+            push_integration_issue(
+                &mut issues,
+                "state",
+                Some(index),
+                "invalid_state",
+                "Integration state must be linked, unlinked or unknown.",
+            );
+        }
+        let (true, Some(state)) = (id_ok, state) else {
+            continue;
+        };
+        if let Some(existing) = normalized.iter().find(|integration| integration.id == id) {
+            if existing.state != state {
+                push_integration_issue(
+                    &mut issues,
+                    "state",
+                    Some(index),
+                    "conflicting_state",
+                    "Conflicting states for the same integration id.",
+                );
+            }
+        } else {
+            normalized.push(RootIntegrationEcho {
+                id: id.to_owned(),
+                state,
+            });
+        }
+    }
+    normalized.sort_by(|left, right| left.id.cmp(&right.id));
+    let state_of = |id: &str| {
+        normalized
+            .iter()
+            .find(|integration| integration.id == id)
+            .map(|integration| integration.state)
+    };
+
+    let mut normalized_requirements: Vec<RootIntegrationRequirementEcho> = Vec::new();
+    for (index, raw) in requirements.iter().enumerate() {
+        let Some((id, capability_raw)) = split_integration_pair(raw) else {
+            push_integration_issue(
+                &mut issues,
+                "requirement",
+                Some(index),
+                "malformed_requirement",
+                "Requirement must be id:capability.",
+            );
+            continue;
+        };
+        let Some(state) = state_of(id) else {
+            push_integration_issue(
+                &mut issues,
+                "requirement",
+                Some(index),
+                "unknown_integration",
+                "Requirement references an undeclared integration id.",
+            );
+            continue;
+        };
+        let capability = canonical_root_integration_capability(capability_raw);
+        if capability.is_none() {
+            push_integration_issue(
+                &mut issues,
+                "requirement",
+                Some(index),
+                "invalid_capability",
+                "Capability must be manager-interface, zygisk-status or lsposed-status.",
+            );
+        }
+        let Some(capability) = capability else {
+            continue;
+        };
+        if normalized_requirements
+            .iter()
+            .any(|entry| entry.id == id && entry.capability == capability)
+        {
+            continue;
+        }
+        if state == "unlinked" {
+            push_integration_issue(
+                &mut issues,
+                "requirement",
+                Some(index),
+                "unlinked_integration",
+                "Requirement is attached to an unlinked integration.",
+            );
+        }
+        normalized_requirements.push(RootIntegrationRequirementEcho {
+            id: id.to_owned(),
+            capability,
+        });
+    }
+    normalized_requirements.sort_by(|left, right| {
+        left.id
+            .cmp(&right.id)
+            .then_with(|| left.capability.cmp(right.capability))
+    });
+
+    let linked = normalized
+        .iter()
+        .filter(|integration| integration.state == "linked")
+        .count();
+    let unlinked = normalized
+        .iter()
+        .filter(|integration| integration.state == "unlinked")
+        .count();
+    let unknown = normalized
+        .iter()
+        .filter(|integration| integration.state == "unknown")
+        .count();
+    let integration_count = normalized.len();
+    let requirement_count = normalized_requirements.len();
+    let valid = issues.is_empty();
+    RootIntegrationValidation {
+        kind: "root_integration_validation",
+        applied: false,
+        runtime_probe_performed: false,
+        valid,
+        counts: RootIntegrationCounts {
+            integrations: integration_count,
+            linked,
+            unlinked,
+            unknown,
+            requirements: requirement_count,
+        },
+        integrations: normalized,
+        requirements: normalized_requirements,
+        issues,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3143,5 +3441,206 @@ mod tests {
         assert_eq!(result.counts.disabled, 0);
         assert_eq!(result.counts.unknown, 1);
         assert_eq!(result.counts.capabilities, 1);
+    }
+
+    #[test]
+    fn root_integration_valid_set_sorted_and_counts() {
+        let result = validate_root_integration(
+            &[
+                "zeta:linked",
+                "alpha:linked",
+                "off:unlinked",
+                "mystery:unknown",
+            ],
+            &[
+                "zeta:manager-interface",
+                "zeta:zygisk-status",
+                "alpha:lsposed-status",
+                "mystery:manager-interface",
+            ],
+        );
+        assert!(result.valid);
+        assert!(result.issues.is_empty());
+        assert_eq!(result.kind, "root_integration_validation");
+        assert!(!result.applied);
+        assert!(!result.runtime_probe_performed);
+        assert_eq!(result.counts.integrations, 4);
+        assert_eq!(result.counts.linked, 2);
+        assert_eq!(result.counts.unlinked, 1);
+        assert_eq!(result.counts.unknown, 1);
+        assert_eq!(result.counts.requirements, 4);
+        assert_eq!(result.integrations[0].id, "alpha");
+        assert_eq!(result.integrations[0].state, "linked");
+        assert_eq!(result.integrations[3].id, "zeta");
+        assert_eq!(result.requirements[0].id, "alpha");
+        assert_eq!(result.requirements[0].capability, "lsposed-status");
+        assert_eq!(result.requirements[1].id, "mystery");
+        assert_eq!(result.requirements[1].capability, "manager-interface");
+        assert_eq!(result.requirements[2].id, "zeta");
+        assert_eq!(result.requirements[2].capability, "manager-interface");
+        assert_eq!(result.requirements[3].id, "zeta");
+        assert_eq!(result.requirements[3].capability, "zygisk-status");
+    }
+
+    #[test]
+    fn root_integration_deduplicates_exact_entries() {
+        let result = validate_root_integration(
+            &["a:linked", "a:linked", "b:unlinked"],
+            &[
+                "a:manager-interface",
+                "a:manager-interface",
+                "a:zygisk-status",
+            ],
+        );
+        assert!(result.valid);
+        assert_eq!(result.integrations.len(), 2);
+        assert_eq!(result.requirements.len(), 2);
+        assert_eq!(result.counts.integrations, 2);
+        assert_eq!(result.counts.requirements, 2);
+    }
+
+    #[test]
+    fn root_integration_conflicting_state_without_last_wins() {
+        let result = validate_root_integration(&["a:linked", "a:unlinked"], &[]);
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "state");
+        assert_eq!(result.issues[0].entry, Some(1));
+        assert_eq!(result.issues[0].code, "conflicting_state");
+        assert_eq!(result.integrations.len(), 1);
+        assert_eq!(result.integrations[0].state, "linked");
+    }
+
+    #[test]
+    fn root_integration_requirement_on_unlinked_integration_is_an_issue() {
+        let result = validate_root_integration(&["a:unlinked"], &["a:manager-interface"]);
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "requirement");
+        assert_eq!(result.issues[0].entry, Some(0));
+        assert_eq!(result.issues[0].code, "unlinked_integration");
+        assert_eq!(result.requirements.len(), 1);
+        assert_eq!(result.requirements[0].capability, "manager-interface");
+    }
+
+    #[test]
+    fn root_integration_requirement_for_undeclared_integration_is_an_issue() {
+        let result = validate_root_integration(
+            &["a:linked"],
+            &["a:manager-interface", "ghost:manager-interface"],
+        );
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "requirement");
+        assert_eq!(result.issues[0].entry, Some(1));
+        assert_eq!(result.issues[0].code, "unknown_integration");
+        assert_eq!(result.requirements.len(), 1);
+    }
+
+    #[test]
+    fn root_integration_rejects_unknown_and_malformed_requirement() {
+        for (raw, code) in [
+            ("a:teleport", "invalid_capability"),
+            ("a", "malformed_requirement"),
+            ("a:zygisk-status:extra", "malformed_requirement"),
+        ] {
+            let result = validate_root_integration(&["a:linked"], &[raw]);
+            assert!(!result.valid, "{raw:?}");
+            assert!(result.requirements.is_empty(), "{raw:?}");
+            assert_eq!(result.issues.len(), 1, "{raw:?}");
+            assert_eq!(result.issues[0].field, "requirement", "{raw:?}");
+            assert_eq!(result.issues[0].entry, Some(0), "{raw:?}");
+            assert_eq!(result.issues[0].code, code, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn root_integration_rejects_malformed_id_spec_and_state() {
+        for (raw, field, code) in [
+            ("a", "integration", "malformed_integration"),
+            ("a:linked:extra", "integration", "malformed_integration"),
+            ("Bad:linked", "id", "invalid_id"),
+            ("-lead:linked", "id", "invalid_id"),
+            ("a.b:linked", "id", "invalid_id"),
+            ("a:attached", "state", "invalid_state"),
+        ] {
+            let result = validate_root_integration(&[raw], &[]);
+            assert!(!result.valid, "{raw:?}");
+            assert!(result.integrations.is_empty(), "{raw:?}");
+            assert_eq!(result.issues.len(), 1, "{raw:?}");
+            assert_eq!(result.issues[0].field, field, "{raw:?}");
+            assert_eq!(result.issues[0].code, code, "{raw:?}");
+        }
+        let too_long = "a".repeat(MAX_ROOT_INTEGRATION_ID_LEN + 1);
+        let raw = format!("{too_long}:linked");
+        let result = validate_root_integration(&[raw.as_str()], &[]);
+        assert_eq!(result.issues[0].code, "invalid_id");
+    }
+
+    #[test]
+    fn root_integration_rejects_empty_list() {
+        let result = validate_root_integration(&[], &[]);
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "integrations");
+        assert_eq!(result.issues[0].entry, None);
+        assert_eq!(result.issues[0].code, "empty_integrations");
+        assert_eq!(result.counts.integrations, 0);
+        assert_eq!(result.counts.requirements, 0);
+    }
+
+    #[test]
+    fn root_integration_accepts_caps_and_rejects_over_cap() {
+        let integrations: Vec<String> = (0..MAX_ROOT_INTEGRATIONS)
+            .map(|index| format!("int{index}:linked"))
+            .collect();
+        let integration_specs: Vec<&str> = integrations.iter().map(String::as_str).collect();
+        let mut requirements: Vec<String> = Vec::new();
+        for index in 0..MAX_ROOT_INTEGRATIONS {
+            for capability in ROOT_INTEGRATION_CAPABILITIES {
+                requirements.push(format!("int{index}:{capability}"));
+            }
+        }
+        let requirement_specs: Vec<&str> = requirements.iter().map(String::as_str).collect();
+        let mut filled = requirement_specs.clone();
+        while filled.len() < MAX_ROOT_INTEGRATION_REQUIREMENTS {
+            filled.push(requirement_specs[0]);
+        }
+        assert_eq!(filled.len(), MAX_ROOT_INTEGRATION_REQUIREMENTS);
+        let result = validate_root_integration(&integration_specs, &filled);
+        assert!(result.valid);
+        assert_eq!(result.counts.integrations, MAX_ROOT_INTEGRATIONS);
+        assert_eq!(result.counts.requirements, requirement_specs.len());
+
+        let mut over_integrations = integrations.clone();
+        over_integrations.push("extra:linked".to_owned());
+        let over_integration_specs: Vec<&str> =
+            over_integrations.iter().map(String::as_str).collect();
+        let result = validate_root_integration(&over_integration_specs, &[]);
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "integrations");
+        assert_eq!(result.issues[0].code, "too_many_integrations");
+
+        let mut over_requirements = filled;
+        over_requirements.push(requirement_specs[0]);
+        let over_requirement_specs: Vec<&str> =
+            over_requirements.iter().map(String::as_str).collect();
+        let result = validate_root_integration(&integration_specs, &over_requirement_specs);
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "requirements");
+        assert_eq!(result.issues[0].code, "too_many_requirements");
+    }
+
+    #[test]
+    fn root_integration_unknown_state_is_declared_and_accepts_requirement() {
+        let result = validate_root_integration(&["a:unknown"], &["a:zygisk-status"]);
+        assert!(result.valid);
+        assert_eq!(result.integrations[0].state, "unknown");
+        assert_eq!(result.counts.linked, 0);
+        assert_eq!(result.counts.unlinked, 0);
+        assert_eq!(result.counts.unknown, 1);
+        assert_eq!(result.counts.requirements, 1);
     }
 }

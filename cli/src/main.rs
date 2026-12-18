@@ -1,7 +1,8 @@
 use fusion_control::{
     capabilities, classify_root_evidence, feature, plan, registered_capabilities,
-    validate_root_extensions, validate_root_grants, validate_root_modules, validate_root_profile,
-    ProbeError, RootProfileInput, MAX_CONFIG_BYTES, SCHEMA_VERSION,
+    validate_root_extensions, validate_root_grants, validate_root_integration,
+    validate_root_modules, validate_root_profile, ProbeError, RootProfileInput, MAX_CONFIG_BYTES,
+    SCHEMA_VERSION,
 };
 use serde_json::{json, Value};
 use std::io::{self, Read};
@@ -121,6 +122,32 @@ fn parse_root_extensions_args(args: &[String]) -> Result<RootExtensionsArgs, Pro
     Ok(parsed)
 }
 
+#[derive(Default)]
+struct RootIntegrationArgs {
+    integrations: Vec<String>,
+    requirements: Vec<String>,
+}
+
+fn parse_root_integration_args(args: &[String]) -> Result<RootIntegrationArgs, ProbeError> {
+    let mut parsed = RootIntegrationArgs::default();
+    let mut iter = args.iter();
+    while let Some(flag) = iter.next() {
+        let slot = match flag.as_str() {
+            "--integration" => &mut parsed.integrations,
+            "--requires" => &mut parsed.requirements,
+            _ => return Err(ProbeError::InvalidCommand),
+        };
+        let Some(value) = iter.next() else {
+            return Err(ProbeError::InvalidCommand);
+        };
+        if value.starts_with("--") {
+            return Err(ProbeError::InvalidCommand);
+        }
+        slot.push(value.clone());
+    }
+    Ok(parsed)
+}
+
 fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
     let (read_config, args) = if args.first().is_some_and(|arg| arg == "--config-stdin") {
         (true, &args[1..])
@@ -145,6 +172,7 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
         RootGrants(RootGrantsArgs),
         RootModules(RootModulesArgs),
         RootExtensions(RootExtensionsArgs),
+        RootIntegration(RootIntegrationArgs),
     }
     let target = match args {
         [only] if only == "capabilities" => Target::Capabilities,
@@ -178,6 +206,12 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
                 return Err(ProbeError::InvalidCommand);
             }
             Target::RootExtensions(parse_root_extensions_args(rest)?)
+        }
+        [first, second, rest @ ..] if first == "root" && second == "integration" => {
+            if read_config || rest.iter().any(|arg| arg == "--config-stdin") {
+                return Err(ProbeError::InvalidCommand);
+            }
+            Target::RootIntegration(parse_root_integration_args(rest)?)
         }
         [first, rest @ ..] if first == "plan" => {
             if rest.is_empty() {
@@ -242,6 +276,16 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
             json!(validate_root_extensions(
                 &extension_specs,
                 &capability_specs
+            ))
+        }
+        Target::RootIntegration(integration) => {
+            let integration_specs: Vec<&str> =
+                integration.integrations.iter().map(String::as_str).collect();
+            let requirement_specs: Vec<&str> =
+                integration.requirements.iter().map(String::as_str).collect();
+            json!(validate_root_integration(
+                &integration_specs,
+                &requirement_specs
             ))
         }
     })

@@ -925,3 +925,156 @@ fn root_extensions_rejects_unknown_flags_missing_values_and_config_stdin() {
         assert!(reply.get("result").is_none(), "{args:?}");
     }
 }
+
+#[test]
+fn root_integration_validates_sorted_and_counts_without_applying() {
+    let (exit, reply) = invoke(
+        &[
+            "root",
+            "integration",
+            "--integration",
+            "zeta:linked",
+            "--integration",
+            "alpha:linked",
+            "--integration",
+            "off:unlinked",
+            "--integration",
+            "zeta:linked",
+            "--requires",
+            "zeta:manager-interface",
+            "--requires",
+            "alpha:lsposed-status",
+        ],
+        b"",
+    );
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    let result = &reply["result"];
+    assert_eq!(result["kind"], "root_integration_validation");
+    assert_eq!(result["applied"], false);
+    assert_eq!(result["runtime_probe_performed"], false);
+    assert_eq!(result["valid"], true);
+    assert_eq!(result["issues"], serde_json::json!([]));
+    assert_eq!(
+        result["integrations"],
+        serde_json::json!([
+            {"id": "alpha", "state": "linked"},
+            {"id": "off", "state": "unlinked"},
+            {"id": "zeta", "state": "linked"},
+        ])
+    );
+    assert_eq!(
+        result["requirements"],
+        serde_json::json!([
+            {"id": "alpha", "capability": "lsposed-status"},
+            {"id": "zeta", "capability": "manager-interface"},
+        ])
+    );
+    assert_eq!(
+        result["counts"],
+        serde_json::json!({
+            "integrations": 3,
+            "linked": 2,
+            "unlinked": 1,
+            "unknown": 0,
+            "requirements": 2,
+        })
+    );
+}
+
+#[test]
+fn root_integration_reports_issues_and_keeps_the_success_envelope() {
+    let (exit, reply) = invoke(
+        &[
+            "root",
+            "integration",
+            "--integration",
+            "a:linked",
+            "--integration",
+            "a:unlinked",
+            "--integration",
+            "b:unlinked",
+            "--requires",
+            "a:manager-interface",
+            "--requires",
+            "b:zygisk-status",
+            "--requires",
+            "ghost:lsposed-status",
+            "--requires",
+            "a:teleport",
+        ],
+        b"",
+    );
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    let result = &reply["result"];
+    assert_eq!(result["kind"], "root_integration_validation");
+    assert_eq!(result["applied"], false);
+    assert_eq!(result["runtime_probe_performed"], false);
+    assert_eq!(result["valid"], false);
+    let issues = result["issues"].as_array().unwrap();
+    for (field, entry, code) in [
+        ("state", Some(1u64), "conflicting_state"),
+        ("requirement", Some(1), "unlinked_integration"),
+        ("requirement", Some(2), "unknown_integration"),
+        ("requirement", Some(3), "invalid_capability"),
+    ] {
+        assert!(
+            issues.iter().any(|issue| {
+                issue["field"] == field && issue["entry"].as_u64() == entry && issue["code"] == code
+            }),
+            "{field} {entry:?} {code}"
+        );
+    }
+
+    let (exit, reply) = invoke(&["root", "integration"], b"");
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["result"]["valid"], false);
+    assert_eq!(
+        reply["result"]["issues"][0],
+        serde_json::json!({
+            "field": "integrations",
+            "entry": null,
+            "code": "empty_integrations",
+            "message": "At least one integration is required.",
+        })
+    );
+}
+
+#[test]
+fn root_integration_rejects_unknown_flags_missing_values_and_config_stdin() {
+    for args in [
+        &["root", "integration", "--unknown", "x"][..],
+        &["root", "integration", "--integration"][..],
+        &["root", "integration", "--requires"][..],
+        &[
+            "root",
+            "integration",
+            "--integration",
+            "--requires",
+            "a:manager-interface",
+        ][..],
+        &[
+            "--config-stdin",
+            "root",
+            "integration",
+            "--integration",
+            "a:linked",
+        ][..],
+        &["root", "integration", "--config-stdin"][..],
+        &[
+            "root",
+            "integration",
+            "--integration",
+            "a:linked",
+            "--config-stdin",
+        ][..],
+    ] {
+        let (exit, reply) = invoke(args, b"");
+        assert_eq!(exit, Some(2), "{args:?}");
+        assert_eq!(reply["ok"], false, "{args:?}");
+        assert_eq!(reply["error"]["code"], "invalid_command", "{args:?}");
+        assert!(reply.get("result").is_none(), "{args:?}");
+    }
+}
