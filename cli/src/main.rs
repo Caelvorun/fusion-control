@@ -279,10 +279,16 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
             ))
         }
         Target::RootIntegration(integration) => {
-            let integration_specs: Vec<&str> =
-                integration.integrations.iter().map(String::as_str).collect();
-            let requirement_specs: Vec<&str> =
-                integration.requirements.iter().map(String::as_str).collect();
+            let integration_specs: Vec<&str> = integration
+                .integrations
+                .iter()
+                .map(String::as_str)
+                .collect();
+            let requirement_specs: Vec<&str> = integration
+                .requirements
+                .iter()
+                .map(String::as_str)
+                .collect();
             json!(validate_root_integration(
                 &integration_specs,
                 &requirement_specs
