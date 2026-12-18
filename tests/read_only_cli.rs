@@ -1188,7 +1188,13 @@ fn root_audit_rejects_unknown_flags_missing_values_and_config_stdin() {
         &["root", "audit", "--unknown", "x"][..],
         &["root", "audit", "--event"][..],
         &["root", "audit", "--event", "--event", "a:system:allowed"][..],
-        &["--config-stdin", "root", "audit", "--event", "a:system:allowed"][..],
+        &[
+            "--config-stdin",
+            "root",
+            "audit",
+            "--event",
+            "a:system:allowed",
+        ][..],
         &["root", "audit", "--config-stdin"][..],
         &[
             "root",
