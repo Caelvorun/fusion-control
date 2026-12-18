@@ -26,7 +26,7 @@ supported/enabled 可为 null（未知）；不允许将未知当成 false 或 t
 
 P1 已实现 `status`、`capabilities`、`feature get ID`、`plan ID`、
 `root detect [EVIDENCE...]`、`root profile`、`root grants`、`root modules`、
-`root extensions`、`root integration` 和 `root audit`。配置类命令可用 `--config-stdin` 输入
+`root extensions`、`root integration`、`root audit` 和 `kpm backend`。配置类命令可用 `--config-stdin` 输入
 调用方提供的纯文本 Kconfig（最多 1 MiB）；缺失或未观察到的值保持未知。
 `verification=config` 只表示提供的配置中有明确记录，不代表在当前设备上
 启用；此时 `enabled=null`。单次 CLI 调用使用 `request_id=null`。
@@ -117,6 +117,18 @@ category 仅允许 `authorization`、`configuration`、`module`、`system`；out
 回显保留首个接受的 outcome；未知 category/outcome、畸形描述与无效 id 产生字段级或条目级 `issues`
 且 `valid=false`，成功信封仍为 `ok=true`；未知参数、缺值、`--` 开头的值与 `--config-stdin` 报
 `invalid_command`；无事件时返回 `valid=false` 与 `empty_events`。
+`kpm backend [--backend ID:STATE]...` 同样不接受 stdin/配置（`--config-stdin` 被拒绝），
+只对调用方提供的 KPM 后端描述与互斥规则做纯语法与一致性校验，不探测文件、内核、进程、
+网络或设备，不加载或切换任何后端，也不声称任何后端在设备上可用或已激活：输出
+`kind=kpm_backend_validation`、`applied=false`、`runtime_probe_performed=false`、
+`active_backend`（唯一激活后端或 null）、按 id 排序的 `backends`（id+state）以及基于归一化回显的
+`counts`（backends/active/available/unavailable/unknown）。id 仅允许 `existing-runtime`、
+`native-builtin`、`lkm`、`image-patched`；state 仅允许 `active`、`available`、`unavailable`、
+`unknown`；至多接受 16 条输入。相同条目去重；相同 id 不同 state 报冲突而不采用 last-wins，
+回显保留首个接受的 state；超过 1 个后端为 `active` 时报 `multiple_active_backends` 且
+`active_backend=null`；未知 id/state 与畸形描述产生字段级或条目级 `issues` 且 `valid=false`，
+成功信封仍为 `ok=true`；未知参数、缺值、`--` 开头的值与 `--config-stdin` 报 `invalid_command`；
+无后端条目时返回 `valid=false` 与 `empty_backends`。
 其他命令尚未实现。
 可用 [P1 CLI 响应 JSON Schema](schemas/p1-cli-response.schema.json)
 校验 P1 离线命令的成功与错误响应。该 Schema 不适用于未来的真机探测响应。
