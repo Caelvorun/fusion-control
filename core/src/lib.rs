@@ -2318,6 +2318,235 @@ pub fn validate_root_integration(
     }
 }
 
+pub const MAX_ROOT_AUDIT_EVENTS: usize = 256;
+pub const MAX_ROOT_AUDIT_ID_LEN: usize = 64;
+
+const ROOT_AUDIT_CATEGORIES: [&str; 4] = ["authorization", "configuration", "module", "system"];
+const ROOT_AUDIT_OUTCOMES: [&str; 4] = ["allowed", "denied", "error", "unknown"];
+
+#[derive(Debug, Serialize)]
+pub struct RootAuditIssue {
+    pub field: &'static str,
+    /// Index of the offending entry within the events list, or `None`
+    /// for list-level issues.
+    pub entry: Option<usize>,
+    pub code: &'static str,
+    pub message: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootAuditEventEcho {
+    pub id: String,
+    pub category: &'static str,
+    pub outcome: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootAuditCounts {
+    pub events: usize,
+    pub allowed: usize,
+    pub denied: usize,
+    pub error: usize,
+    pub unknown: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootAuditValidation {
+    pub kind: &'static str,
+    pub applied: bool,
+    pub runtime_probe_performed: bool,
+    pub valid: bool,
+    pub events: Vec<RootAuditEventEcho>,
+    pub counts: RootAuditCounts,
+    pub issues: Vec<RootAuditIssue>,
+}
+
+fn push_audit_issue(
+    issues: &mut Vec<RootAuditIssue>,
+    field: &'static str,
+    entry: Option<usize>,
+    code: &'static str,
+    message: &'static str,
+) {
+    issues.push(RootAuditIssue {
+        field,
+        entry,
+        code,
+        message,
+    });
+}
+
+/// An audit event id is a bounded lowercase ASCII identifier. It is syntax
+/// only and is never interpreted as a log record, path, package or device
+/// object.
+fn valid_root_audit_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_ROOT_AUDIT_ID_LEN
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
+}
+
+fn canonical_root_audit_category(value: &str) -> Option<&'static str> {
+    ROOT_AUDIT_CATEGORIES
+        .iter()
+        .copied()
+        .find(|category| *category == value)
+}
+
+fn canonical_root_audit_outcome(value: &str) -> Option<&'static str> {
+    ROOT_AUDIT_OUTCOMES
+        .iter()
+        .copied()
+        .find(|outcome| *outcome == value)
+}
+
+/// Validates caller-supplied audit event descriptors: `id:category:outcome`
+/// abstract syntax tokens. This is pure syntax and consistency validation: it
+/// reads no audit log, performs no filesystem, process, network or device
+/// probing, applies nothing, and claims no event existence or device state.
+/// Categories and outcomes are fixed allowlists; identical entries
+/// deduplicate and conflicting outcomes for one id and category are reported
+/// rather than last-wins, while the echo retains the first accepted outcome.
+pub fn validate_root_audit(events: &[&str]) -> RootAuditValidation {
+    let mut issues = Vec::new();
+    if events.is_empty() {
+        push_audit_issue(
+            &mut issues,
+            "events",
+            None,
+            "empty_events",
+            "At least one audit event is required.",
+        );
+    }
+    if events.len() > MAX_ROOT_AUDIT_EVENTS {
+        push_audit_issue(
+            &mut issues,
+            "events",
+            None,
+            "too_many_events",
+            "At most 256 audit events are accepted.",
+        );
+    }
+    let mut normalized: Vec<RootAuditEventEcho> = Vec::new();
+    for (index, raw) in events.iter().enumerate() {
+        let mut segments = raw.split(':');
+        let (Some(id), Some(category_raw), Some(outcome_raw), None) = (
+            segments.next(),
+            segments.next(),
+            segments.next(),
+            segments.next(),
+        ) else {
+            push_audit_issue(
+                &mut issues,
+                "event",
+                Some(index),
+                "malformed_event",
+                "Audit event must be id:category:outcome.",
+            );
+            continue;
+        };
+        let id_ok = valid_root_audit_id(id);
+        if !id_ok {
+            push_audit_issue(
+                &mut issues,
+                "id",
+                Some(index),
+                "invalid_id",
+                "Audit event id must be 1-64 lowercase ASCII letters, digits, '_' or '-', starting with a letter or digit.",
+            );
+        }
+        let category = canonical_root_audit_category(category_raw);
+        if category.is_none() {
+            push_audit_issue(
+                &mut issues,
+                "category",
+                Some(index),
+                "unknown_category",
+                "Audit category must be authorization, configuration, module or system.",
+            );
+        }
+        let outcome = canonical_root_audit_outcome(outcome_raw);
+        if outcome.is_none() {
+            push_audit_issue(
+                &mut issues,
+                "outcome",
+                Some(index),
+                "unknown_outcome",
+                "Audit outcome must be allowed, denied, error or unknown.",
+            );
+        }
+        let (Some(category), Some(outcome)) = (category, outcome) else {
+            continue;
+        };
+        if !id_ok {
+            continue;
+        }
+        if let Some(existing) = normalized
+            .iter()
+            .find(|event| event.id == id && event.category == category)
+        {
+            if existing.outcome != outcome {
+                push_audit_issue(
+                    &mut issues,
+                    "outcome",
+                    Some(index),
+                    "conflicting_outcome",
+                    "Conflicting outcomes for the same audit event id and category.",
+                );
+            }
+        } else {
+            normalized.push(RootAuditEventEcho {
+                id: id.to_owned(),
+                category,
+                outcome,
+            });
+        }
+    }
+    normalized.sort_by(|left, right| {
+        left.id
+            .cmp(&right.id)
+            .then_with(|| left.category.cmp(right.category))
+    });
+    let allowed = normalized
+        .iter()
+        .filter(|event| event.outcome == "allowed")
+        .count();
+    let denied = normalized
+        .iter()
+        .filter(|event| event.outcome == "denied")
+        .count();
+    let error = normalized
+        .iter()
+        .filter(|event| event.outcome == "error")
+        .count();
+    let unknown = normalized
+        .iter()
+        .filter(|event| event.outcome == "unknown")
+        .count();
+    let event_count = normalized.len();
+    let valid = issues.is_empty();
+    RootAuditValidation {
+        kind: "root_audit_validation",
+        applied: false,
+        runtime_probe_performed: false,
+        valid,
+        counts: RootAuditCounts {
+            events: event_count,
+            allowed,
+            denied,
+            error,
+            unknown,
+        },
+        events: normalized,
+        issues,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3641,5 +3870,178 @@ mod tests {
         assert_eq!(result.counts.unlinked, 0);
         assert_eq!(result.counts.unknown, 1);
         assert_eq!(result.counts.requirements, 1);
+    }
+
+    #[test]
+    fn root_audit_valid_list_is_sorted_and_counted_without_applying() {
+        let result = validate_root_audit(&[
+            "zeta:system:allowed",
+            "alpha:authorization:allowed",
+            "alpha:module:denied",
+            "beta:configuration:error",
+            "gamma:module:unknown",
+        ]);
+        assert!(result.valid);
+        assert!(result.issues.is_empty());
+        assert_eq!(result.kind, "root_audit_validation");
+        assert!(!result.applied);
+        assert!(!result.runtime_probe_performed);
+        let echo: Vec<_> = result
+            .events
+            .iter()
+            .map(|event| (event.id.as_str(), event.category, event.outcome))
+            .collect();
+        assert_eq!(
+            echo,
+            [
+                ("alpha", "authorization", "allowed"),
+                ("alpha", "module", "denied"),
+                ("beta", "configuration", "error"),
+                ("gamma", "module", "unknown"),
+                ("zeta", "system", "allowed"),
+            ]
+        );
+        assert_eq!(result.counts.events, 5);
+        assert_eq!(result.counts.allowed, 2);
+        assert_eq!(result.counts.denied, 1);
+        assert_eq!(result.counts.error, 1);
+        assert_eq!(result.counts.unknown, 1);
+    }
+
+    #[test]
+    fn root_audit_deduplicates_exact_entries() {
+        let result = validate_root_audit(&[
+            "app:authorization:allowed",
+            "app:authorization:allowed",
+            "app:system:denied",
+            "app:system:denied",
+        ]);
+        assert!(result.valid);
+        assert!(result.issues.is_empty());
+        assert_eq!(result.events.len(), 2);
+        assert_eq!(result.counts.events, 2);
+        assert_eq!(result.counts.allowed, 1);
+        assert_eq!(result.counts.denied, 1);
+    }
+
+    #[test]
+    fn root_audit_conflicting_outcome_retains_first_without_last_wins() {
+        let result = validate_root_audit(&[
+            "app:system:allowed",
+            "app:system:denied",
+            "app:module:error",
+        ]);
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "outcome");
+        assert_eq!(result.issues[0].entry, Some(1));
+        assert_eq!(result.issues[0].code, "conflicting_outcome");
+        let system = result
+            .events
+            .iter()
+            .find(|event| event.id == "app" && event.category == "system")
+            .unwrap();
+        assert_eq!(system.outcome, "allowed");
+        assert_eq!(result.events.len(), 2);
+        assert_eq!(result.counts.allowed, 1);
+        assert_eq!(result.counts.denied, 0);
+        assert_eq!(result.counts.error, 1);
+    }
+
+    #[test]
+    fn root_audit_rejects_unknown_category() {
+        let result = validate_root_audit(&["app:kernel:allowed"]);
+        assert!(!result.valid);
+        assert!(result.events.is_empty());
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "category");
+        assert_eq!(result.issues[0].entry, Some(0));
+        assert_eq!(result.issues[0].code, "unknown_category");
+    }
+
+    #[test]
+    fn root_audit_rejects_unknown_outcome() {
+        let result = validate_root_audit(&["app:system:granted"]);
+        assert!(!result.valid);
+        assert!(result.events.is_empty());
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "outcome");
+        assert_eq!(result.issues[0].entry, Some(0));
+        assert_eq!(result.issues[0].code, "unknown_outcome");
+    }
+
+    #[test]
+    fn root_audit_rejects_malformed_id() {
+        for id in [
+            "",
+            "-leading",
+            "Upper",
+            "has space",
+            "tab\tname",
+            "slash/name",
+            "dot.name",
+            "unicod\u{e9}",
+        ] {
+            let raw = format!("{id}:system:allowed");
+            let result = validate_root_audit(&[raw.as_str()]);
+            assert!(!result.valid, "{id:?}");
+            assert!(result.events.is_empty(), "{id:?}");
+            assert_eq!(result.issues.len(), 1, "{id:?}");
+            assert_eq!(result.issues[0].field, "id", "{id:?}");
+            assert_eq!(result.issues[0].entry, Some(0), "{id:?}");
+            assert_eq!(result.issues[0].code, "invalid_id", "{id:?}");
+        }
+        let too_long = "a".repeat(MAX_ROOT_AUDIT_ID_LEN + 1);
+        let raw = format!("{too_long}:system:allowed");
+        let result = validate_root_audit(&[raw.as_str()]);
+        assert!(!result.valid);
+        assert_eq!(result.issues[0].code, "invalid_id");
+    }
+
+    #[test]
+    fn root_audit_rejects_malformed_entry_shape() {
+        for raw in ["", "app", "app:system", "app:system:allowed:extra"] {
+            let result = validate_root_audit(&[raw]);
+            assert!(!result.valid, "{raw:?}");
+            assert!(result.events.is_empty(), "{raw:?}");
+            assert_eq!(result.issues.len(), 1, "{raw:?}");
+            assert_eq!(result.issues[0].field, "event", "{raw:?}");
+            assert_eq!(result.issues[0].entry, Some(0), "{raw:?}");
+            assert_eq!(result.issues[0].code, "malformed_event", "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn root_audit_rejects_empty_list() {
+        let result = validate_root_audit(&[]);
+        assert!(!result.valid);
+        assert!(result.events.is_empty());
+        assert_eq!(result.counts.events, 0);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "events");
+        assert_eq!(result.issues[0].entry, None);
+        assert_eq!(result.issues[0].code, "empty_events");
+    }
+
+    #[test]
+    fn root_audit_accepts_cap_and_rejects_over_cap() {
+        let owned: Vec<String> = (0..MAX_ROOT_AUDIT_EVENTS)
+            .map(|index| format!("event{index}:system:allowed"))
+            .collect();
+        let specs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let result = validate_root_audit(&specs);
+        assert!(result.valid);
+        assert_eq!(result.counts.events, MAX_ROOT_AUDIT_EVENTS);
+
+        let extra = format!("event{MAX_ROOT_AUDIT_EVENTS}:system:allowed");
+        let mut over = specs;
+        over.push(extra.as_str());
+        let result = validate_root_audit(&over);
+        assert!(!result.valid);
+        assert_eq!(result.counts.events, MAX_ROOT_AUDIT_EVENTS + 1);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "events");
+        assert_eq!(result.issues[0].entry, None);
+        assert_eq!(result.issues[0].code, "too_many_events");
     }
 }

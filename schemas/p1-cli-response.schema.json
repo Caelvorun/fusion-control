@@ -68,6 +68,9 @@
             },
             {
               "$ref": "#/$defs/root_integration_validation"
+            },
+            {
+              "$ref": "#/$defs/root_audit_validation"
             }
           ]
         }
@@ -1676,6 +1679,191 @@
           "then": {
             "properties": {
               "integrations": {
+                "minItems": 1
+              },
+              "issues": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "issues": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "root_audit_event": {
+      "description": "Normalized caller-asserted audit event syntax. No audit log is read and no event existence or device state is claimed; id, category and outcome are abstract syntax tokens only.",
+      "type": "object",
+      "required": [
+        "id",
+        "category",
+        "outcome"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "category": {
+          "enum": [
+            "authorization",
+            "configuration",
+            "module",
+            "system"
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "allowed",
+            "denied",
+            "error",
+            "unknown"
+          ]
+        }
+      }
+    },
+    "root_audit_issue": {
+      "type": "object",
+      "required": [
+        "field",
+        "entry",
+        "code",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "enum": [
+            "events",
+            "event",
+            "id",
+            "category",
+            "outcome"
+          ]
+        },
+        "entry": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "code": {
+          "enum": [
+            "empty_events",
+            "too_many_events",
+            "malformed_event",
+            "invalid_id",
+            "unknown_category",
+            "unknown_outcome",
+            "conflicting_outcome"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "root_audit_counts": {
+      "type": "object",
+      "required": [
+        "events",
+        "allowed",
+        "denied",
+        "error",
+        "unknown"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "events": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "allowed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "denied": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "error": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "root_audit_validation": {
+      "description": "Pure read-only validation of caller-supplied audit event syntax tokens. No audit log, file, process, network or device is read or probed, nothing is applied, and no event existence or device state is claimed. Events are normalized, deduplicated and sorted by id then category; categories and outcomes are abstract syntax labels from fixed allowlists and counts describe the normalized echo.",
+      "type": "object",
+      "required": [
+        "kind",
+        "applied",
+        "runtime_probe_performed",
+        "valid",
+        "events",
+        "counts",
+        "issues"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "root_audit_validation"
+        },
+        "applied": {
+          "const": false
+        },
+        "runtime_probe_performed": {
+          "const": false
+        },
+        "valid": {
+          "type": "boolean"
+        },
+        "events": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/root_audit_event"
+          }
+        },
+        "counts": {
+          "$ref": "#/$defs/root_audit_counts"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/root_audit_issue"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "valid": {
+                "const": true
+              }
+            },
+            "required": [
+              "valid"
+            ]
+          },
+          "then": {
+            "properties": {
+              "events": {
                 "minItems": 1
               },
               "issues": {
