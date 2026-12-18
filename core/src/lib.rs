@@ -3624,8 +3624,7 @@ mod tests {
 
         let mut over_requirements = filled;
         over_requirements.push(requirement_specs[0]);
-        let over_requirement_specs: Vec<&str> =
-            over_requirements.iter().map(String::as_str).collect();
+        let over_requirement_specs: Vec<&str> = over_requirements;
         let result = validate_root_integration(&integration_specs, &over_requirement_specs);
         assert!(!result.valid);
         assert_eq!(result.issues.len(), 1);
