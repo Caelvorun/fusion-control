@@ -772,3 +772,138 @@ fn root_modules_rejects_unknown_flags_missing_values_and_config_stdin() {
         assert!(reply.get("result").is_none(), "{args:?}");
     }
 }
+
+#[test]
+fn root_extensions_validates_sorted_and_counts_without_applying() {
+    let (exit, reply) = invoke(
+        &[
+            "root",
+            "extensions",
+            "--extension",
+            "zeta:enabled",
+            "--extension",
+            "alpha:enabled",
+            "--extension",
+            "off:disabled",
+            "--extension",
+            "zeta:enabled",
+            "--capability",
+            "zeta:susfs",
+            "--capability",
+            "alpha:blacklist",
+        ],
+        b"",
+    );
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    let result = &reply["result"];
+    assert_eq!(result["kind"], "root_extensions_validation");
+    assert_eq!(result["applied"], false);
+    assert_eq!(result["runtime_probe_performed"], false);
+    assert_eq!(result["valid"], true);
+    assert_eq!(result["issues"], serde_json::json!([]));
+    assert_eq!(
+        result["extensions"],
+        serde_json::json!([
+            {"id": "alpha", "state": "enabled"},
+            {"id": "off", "state": "disabled"},
+            {"id": "zeta", "state": "enabled"},
+        ])
+    );
+    assert_eq!(
+        result["capabilities"],
+        serde_json::json!([
+            {"id": "alpha", "capability": "blacklist"},
+            {"id": "zeta", "capability": "susfs"},
+        ])
+    );
+    assert_eq!(
+        result["counts"],
+        serde_json::json!({
+            "extensions": 3,
+            "enabled": 2,
+            "disabled": 1,
+            "unknown": 0,
+            "capabilities": 2,
+        })
+    );
+}
+
+#[test]
+fn root_extensions_reports_issues_and_keeps_the_success_envelope() {
+    let (exit, reply) = invoke(
+        &[
+            "root",
+            "extensions",
+            "--extension",
+            "a:enabled",
+            "--extension",
+            "a:disabled",
+            "--extension",
+            "b:disabled",
+            "--capability",
+            "a:susfs",
+            "--capability",
+            "b:susfs",
+            "--capability",
+            "ghost:blacklist",
+            "--capability",
+            "a:teleport",
+        ],
+        b"",
+    );
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    let result = &reply["result"];
+    assert_eq!(result["kind"], "root_extensions_validation");
+    assert_eq!(result["applied"], false);
+    assert_eq!(result["runtime_probe_performed"], false);
+    assert_eq!(result["valid"], false);
+    let issues = result["issues"].as_array().unwrap();
+    for (field, entry, code) in [
+        ("state", Some(1u64), "conflicting_state"),
+        ("capability", Some(1), "disabled_extension"),
+        ("capability", Some(2), "unknown_extension"),
+        ("capability", Some(3), "invalid_capability"),
+    ] {
+        assert!(
+            issues.iter().any(|issue| {
+                issue["field"] == field && issue["entry"].as_u64() == entry && issue["code"] == code
+            }),
+            "{field} {entry:?} {code}"
+        );
+    }
+
+    let (exit, reply) = invoke(&["root", "extensions"], b"");
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["result"]["valid"], false);
+    assert_eq!(
+        reply["result"]["issues"][0],
+        serde_json::json!({
+            "field": "extensions",
+            "entry": null,
+            "code": "empty_extensions",
+            "message": "At least one extension is required.",
+        })
+    );
+}
+
+#[test]
+fn root_extensions_rejects_unknown_flags_missing_values_and_config_stdin() {
+    for args in [
+        &["root", "extensions", "--unknown", "x"][..],
+        &["root", "extensions", "--extension"][..],
+        &["root", "extensions", "--capability"][..],
+        &["root", "extensions", "--extension", "--capability", "a:susfs"][..],
+        &["--config-stdin", "root", "extensions", "--extension", "a:enabled"][..],
+        &["root", "extensions", "--config-stdin"][..],
+        &["root", "extensions", "--extension", "a:enabled", "--config-stdin"][..],
+    ] {
+        let (exit, reply) = invoke(args, b"");
+        assert_eq!(exit, Some(2), "{args:?}");
+        assert_eq!(reply["ok"], false, "{args:?}");
+        assert_eq!(reply["error"]["code"], "invalid_command", "{args:?}");
+        assert!(reply.get("result").is_none(), "{args:?}");
+    }
+}

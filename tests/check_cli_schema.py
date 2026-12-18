@@ -78,6 +78,18 @@ class SchemaContractTest(unittest.TestCase):
               "--depends", "a:b",
               "--depends", "b:a"], b""),
             (["root", "modules"], b""),
+            (["root", "extensions",
+              "--extension", "zeta:enabled",
+              "--extension", "alpha:enabled",
+              "--extension", "off:disabled",
+              "--capability", "zeta:susfs",
+              "--capability", "alpha:blacklist"], b""),
+            (["root", "extensions",
+              "--extension", "a:enabled",
+              "--extension", "a:disabled",
+              "--capability", "ghost:susfs",
+              "--capability", "a:not-real"], b""),
+            (["root", "extensions"], b""),
         ]:
             with self.subTest(args=args):
                 p, response = invoke(args, data)
@@ -111,6 +123,13 @@ class SchemaContractTest(unittest.TestCase):
             (["root", "modules", "--module", "--module", "a:enabled"], b"", "invalid_command"),
             (["--config-stdin", "root", "modules", "--module", "a:enabled"], b"", "invalid_command"),
             (["root", "modules", "--module", "a:enabled", "--config-stdin"], b"", "invalid_command"),
+            (["root", "extensions", "--unknown", "x"], b"", "invalid_command"),
+            (["root", "extensions", "--extension"], b"", "invalid_command"),
+            (["root", "extensions", "--capability"], b"", "invalid_command"),
+            (["root", "extensions", "--extension", "--capability", "a:susfs"], b"", "invalid_command"),
+            (["--config-stdin", "root", "extensions", "--extension", "a:enabled"], b"", "invalid_command"),
+            (["root", "extensions", "--config-stdin"], b"", "invalid_command"),
+            (["root", "extensions", "--extension", "a:enabled", "--config-stdin"], b"", "invalid_command"),
         ]:
             with self.subTest(code=code):
                 p, response = invoke(args, data)
@@ -318,6 +337,71 @@ class SchemaContractTest(unittest.TestCase):
                 self.assertFalse(VALIDATOR.is_valid(changed))
         changed = copy.deepcopy(valid)
         changed["result"]["boot_order"] = ["alpha", "alpha"]
+        self.assertFalse(VALIDATOR.is_valid(changed))
+
+    def test_root_extensions_rejects_apply_runtime_and_invalid_claims(self):
+        valid_args = [
+            "root", "extensions",
+            "--extension", "zeta:enabled",
+            "--extension", "alpha:enabled",
+            "--extension", "off:disabled",
+            "--capability", "zeta:susfs",
+            "--capability", "alpha:blacklist",
+        ]
+        invalid_args = [
+            "root", "extensions",
+            "--extension", "a:enabled",
+            "--extension", "a:disabled",
+            "--extension", "b:disabled",
+            "--capability", "a:susfs",
+            "--capability", "ghost:susfs",
+            "--capability", "b:not-real",
+        ]
+        _, valid = invoke(valid_args)
+        _, invalid = invoke(invalid_args)
+        for response in (valid, invalid):
+            self.assertTrue(response["ok"])
+            VALIDATOR.validate(response)
+        for field, value in [("applied", True),
+                             ("runtime_probe_performed", True)]:
+            with self.subTest(field=field):
+                changed = copy.deepcopy(valid)
+                changed["result"][field] = value
+                self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["valid"] = False
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(invalid)
+        changed["result"]["valid"] = True
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["issues"].append({
+            "field": "extensions",
+            "entry": None,
+            "code": "empty_extensions",
+            "message": "tampered",
+        })
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        for field in ("extensions", "enabled", "disabled", "unknown", "capabilities"):
+            with self.subTest(tampered_count=field):
+                changed = copy.deepcopy(valid)
+                changed["result"]["counts"][field] = -1
+                self.assertFalse(VALIDATOR.is_valid(changed))
+        for field, value in [("id", "Bad"), ("state", "on")]:
+            with self.subTest(tampered_extension=field):
+                changed = copy.deepcopy(valid)
+                changed["result"]["extensions"][0][field] = value
+                self.assertFalse(VALIDATOR.is_valid(changed))
+        for field, value in [("id", "Bad"), ("capability", "teleport")]:
+            with self.subTest(tampered_capability=field):
+                changed = copy.deepcopy(valid)
+                changed["result"]["capabilities"][0][field] = value
+                self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["extensions"].append(changed["result"]["extensions"][0])
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["capabilities"].append(changed["result"]["capabilities"][0])
         self.assertFalse(VALIDATOR.is_valid(changed))
 
     def test_rejects_false_runtime_and_mixed_envelopes(self):

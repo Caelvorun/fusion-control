@@ -62,6 +62,9 @@
             },
             {
               "$ref": "#/$defs/root_modules_validation"
+            },
+            {
+              "$ref": "#/$defs/root_extensions_validation"
             }
           ]
         }
@@ -1245,6 +1248,219 @@
           "then": {
             "properties": {
               "modules": {
+                "minItems": 1
+              },
+              "issues": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "issues": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "root_extension": {
+      "description": "Normalized caller-supplied extension descriptor. Id is a bounded lowercase syntax identifier and state is a fixed allowlist label; neither claims an extension exists, is installed or is loaded anywhere.",
+      "type": "object",
+      "required": [
+        "id",
+        "state"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "state": {
+          "enum": [
+            "enabled",
+            "disabled",
+            "unknown"
+          ]
+        }
+      }
+    },
+    "root_extension_capability": {
+      "description": "Normalized caller-supplied capability claim attached to an extension id. Capability tokens are abstract syntax labels only and claim nothing about any device, kernel or framework support.",
+      "type": "object",
+      "required": [
+        "id",
+        "capability"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "capability": {
+          "enum": [
+            "susfs",
+            "mount-lifecycle",
+            "blacklist",
+            "security-log"
+          ]
+        }
+      }
+    },
+    "root_extension_issue": {
+      "type": "object",
+      "required": [
+        "field",
+        "entry",
+        "code",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "enum": [
+            "extensions",
+            "extension",
+            "id",
+            "state",
+            "capabilities",
+            "capability"
+          ]
+        },
+        "entry": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "code": {
+          "enum": [
+            "empty_extensions",
+            "too_many_extensions",
+            "malformed_extension",
+            "invalid_id",
+            "invalid_state",
+            "conflicting_state",
+            "too_many_capabilities",
+            "malformed_capability",
+            "invalid_capability",
+            "unknown_extension",
+            "disabled_extension"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "root_extension_counts": {
+      "type": "object",
+      "required": [
+        "extensions",
+        "enabled",
+        "disabled",
+        "unknown",
+        "capabilities"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "extensions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "enabled": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "disabled": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "capabilities": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "root_extensions_validation": {
+      "description": "Pure read-only validation of caller-supplied extension descriptors and capability claims. No filesystem, process, network or device probing is performed, nothing is applied, and no extension existence, loaded state or device/framework support is claimed. Extensions and capabilities are normalized, deduplicated and sorted; capability tokens are abstract syntax labels from a fixed allowlist and counts describe the normalized echo.",
+      "type": "object",
+      "required": [
+        "kind",
+        "applied",
+        "runtime_probe_performed",
+        "valid",
+        "extensions",
+        "capabilities",
+        "counts",
+        "issues"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "root_extensions_validation"
+        },
+        "applied": {
+          "const": false
+        },
+        "runtime_probe_performed": {
+          "const": false
+        },
+        "valid": {
+          "type": "boolean"
+        },
+        "extensions": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/root_extension"
+          }
+        },
+        "capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/root_extension_capability"
+          }
+        },
+        "counts": {
+          "$ref": "#/$defs/root_extension_counts"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/root_extension_issue"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "valid": {
+                "const": true
+              }
+            },
+            "required": [
+              "valid"
+            ]
+          },
+          "then": {
+            "properties": {
+              "extensions": {
                 "minItems": 1
               },
               "issues": {
