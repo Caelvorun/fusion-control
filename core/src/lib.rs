@@ -1722,6 +1722,304 @@ pub fn validate_root_modules(
     }
 }
 
+pub const MAX_ROOT_EXTENSIONS: usize = 128;
+pub const MAX_ROOT_EXTENSION_ID_LEN: usize = 64;
+pub const MAX_ROOT_EXTENSION_CAPABILITIES: usize = 512;
+
+const ROOT_EXTENSION_STATES: [&str; 3] = ["enabled", "disabled", "unknown"];
+const ROOT_EXTENSION_CAPABILITIES: [&str; 4] =
+    ["susfs", "mount-lifecycle", "blacklist", "security-log"];
+
+#[derive(Debug, Serialize)]
+pub struct RootExtensionIssue {
+    pub field: &'static str,
+    /// Index of the offending entry within its own spec list, or `None`
+    /// for list-level issues.
+    pub entry: Option<usize>,
+    pub code: &'static str,
+    pub message: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootExtensionEcho {
+    pub id: String,
+    pub state: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootExtensionCapabilityEcho {
+    pub id: String,
+    pub capability: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootExtensionCounts {
+    pub extensions: usize,
+    pub enabled: usize,
+    pub disabled: usize,
+    pub unknown: usize,
+    pub capabilities: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootExtensionsValidation {
+    pub kind: &'static str,
+    pub applied: bool,
+    pub runtime_probe_performed: bool,
+    pub valid: bool,
+    pub extensions: Vec<RootExtensionEcho>,
+    pub capabilities: Vec<RootExtensionCapabilityEcho>,
+    pub counts: RootExtensionCounts,
+    pub issues: Vec<RootExtensionIssue>,
+}
+
+fn push_extension_issue(
+    issues: &mut Vec<RootExtensionIssue>,
+    field: &'static str,
+    entry: Option<usize>,
+    code: &'static str,
+    message: &'static str,
+) {
+    issues.push(RootExtensionIssue {
+        field,
+        entry,
+        code,
+        message,
+    });
+}
+
+/// An extension id is a bounded lowercase ASCII identifier. It is syntax
+/// only and is never interpreted as a path, package name or device object.
+fn valid_root_extension_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_ROOT_EXTENSION_ID_LEN
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
+}
+
+fn canonical_root_extension_state(value: &str) -> Option<&'static str> {
+    ROOT_EXTENSION_STATES
+        .iter()
+        .copied()
+        .find(|state| *state == value)
+}
+
+fn canonical_root_extension_capability(value: &str) -> Option<&'static str> {
+    ROOT_EXTENSION_CAPABILITIES
+        .iter()
+        .copied()
+        .find(|capability| *capability == value)
+}
+
+fn split_extension_pair(raw: &str) -> Option<(&str, &str)> {
+    let mut segments = raw.split(':');
+    match (segments.next(), segments.next(), segments.next()) {
+        (Some(first), Some(second), None) => Some((first, second)),
+        _ => None,
+    }
+}
+
+/// Validates caller-supplied extension descriptors: `id:enabled|disabled|unknown`
+/// extension specs and `id:capability` capability specs. This is pure syntax
+/// and consistency validation: it performs no filesystem, process, network or
+/// device probing, applies nothing, and claims no extension existence, loaded
+/// state or device/framework support. Capability tokens are abstract syntax
+/// labels from a fixed allowlist. Identical entries deduplicate; conflicting
+/// states for one id are reported rather than last-wins. A capability
+/// referencing an undeclared extension or attached to a disabled extension is
+/// an issue.
+pub fn validate_root_extensions(
+    extensions: &[&str],
+    capabilities: &[&str],
+) -> RootExtensionsValidation {
+    let mut issues = Vec::new();
+    if extensions.is_empty() {
+        push_extension_issue(
+            &mut issues,
+            "extensions",
+            None,
+            "empty_extensions",
+            "At least one extension is required.",
+        );
+    }
+    if extensions.len() > MAX_ROOT_EXTENSIONS {
+        push_extension_issue(
+            &mut issues,
+            "extensions",
+            None,
+            "too_many_extensions",
+            "At most 128 extensions are accepted.",
+        );
+    }
+    if capabilities.len() > MAX_ROOT_EXTENSION_CAPABILITIES {
+        push_extension_issue(
+            &mut issues,
+            "capabilities",
+            None,
+            "too_many_capabilities",
+            "At most 512 capabilities are accepted.",
+        );
+    }
+
+    let mut normalized: Vec<RootExtensionEcho> = Vec::new();
+    for (index, raw) in extensions.iter().enumerate() {
+        let Some((id, state_raw)) = split_extension_pair(raw) else {
+            push_extension_issue(
+                &mut issues,
+                "extension",
+                Some(index),
+                "malformed_extension",
+                "Extension must be id:enabled, id:disabled or id:unknown.",
+            );
+            continue;
+        };
+        let id_ok = valid_root_extension_id(id);
+        if !id_ok {
+            push_extension_issue(
+                &mut issues,
+                "id",
+                Some(index),
+                "invalid_id",
+                "Extension id must be 1-64 lowercase ASCII letters, digits, '_' or '-', starting with a letter or digit.",
+            );
+        }
+        let state = canonical_root_extension_state(state_raw);
+        if state.is_none() {
+            push_extension_issue(
+                &mut issues,
+                "state",
+                Some(index),
+                "invalid_state",
+                "Extension state must be enabled, disabled or unknown.",
+            );
+        }
+        let (true, Some(state)) = (id_ok, state) else {
+            continue;
+        };
+        if let Some(existing) = normalized.iter().find(|extension| extension.id == id) {
+            if existing.state != state {
+                push_extension_issue(
+                    &mut issues,
+                    "state",
+                    Some(index),
+                    "conflicting_state",
+                    "Conflicting states for the same extension id.",
+                );
+            }
+        } else {
+            normalized.push(RootExtensionEcho {
+                id: id.to_owned(),
+                state,
+            });
+        }
+    }
+    normalized.sort_by(|left, right| left.id.cmp(&right.id));
+    let state_of = |id: &str| {
+        normalized
+            .iter()
+            .find(|extension| extension.id == id)
+            .map(|extension| extension.state)
+    };
+
+    let mut normalized_capabilities: Vec<RootExtensionCapabilityEcho> = Vec::new();
+    for (index, raw) in capabilities.iter().enumerate() {
+        let Some((id, capability_raw)) = split_extension_pair(raw) else {
+            push_extension_issue(
+                &mut issues,
+                "capability",
+                Some(index),
+                "malformed_capability",
+                "Capability must be id:capability.",
+            );
+            continue;
+        };
+        let Some(state) = state_of(id) else {
+            push_extension_issue(
+                &mut issues,
+                "capability",
+                Some(index),
+                "unknown_extension",
+                "Capability references an undeclared extension id.",
+            );
+            continue;
+        };
+        let capability = canonical_root_extension_capability(capability_raw);
+        if capability.is_none() {
+            push_extension_issue(
+                &mut issues,
+                "capability",
+                Some(index),
+                "invalid_capability",
+                "Capability must be susfs, mount-lifecycle, blacklist or security-log.",
+            );
+        }
+        let Some(capability) = capability else {
+            continue;
+        };
+        if normalized_capabilities
+            .iter()
+            .any(|entry| entry.id == id && entry.capability == capability)
+        {
+            continue;
+        }
+        if state == "disabled" {
+            push_extension_issue(
+                &mut issues,
+                "capability",
+                Some(index),
+                "disabled_extension",
+                "Capability is attached to a disabled extension.",
+            );
+        }
+        normalized_capabilities.push(RootExtensionCapabilityEcho {
+            id: id.to_owned(),
+            capability,
+        });
+    }
+    normalized_capabilities.sort_by(|left, right| {
+        left.id
+            .cmp(&right.id)
+            .then_with(|| left.capability.cmp(right.capability))
+    });
+
+    let enabled = normalized
+        .iter()
+        .filter(|extension| extension.state == "enabled")
+        .count();
+    let disabled = normalized
+        .iter()
+        .filter(|extension| extension.state == "disabled")
+        .count();
+    let unknown = normalized
+        .iter()
+        .filter(|extension| extension.state == "unknown")
+        .count();
+    let extension_count = normalized.len();
+    let capability_count = normalized_capabilities.len();
+    let valid = issues.is_empty();
+    RootExtensionsValidation {
+        kind: "root_extensions_validation",
+        applied: false,
+        runtime_probe_performed: false,
+        valid,
+        counts: RootExtensionCounts {
+            extensions: extension_count,
+            enabled,
+            disabled,
+            unknown,
+            capabilities: capability_count,
+        },
+        extensions: normalized,
+        capabilities: normalized_capabilities,
+        issues,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2656,5 +2954,194 @@ mod tests {
         );
         assert!(result.valid);
         assert_eq!(result.boot_order, ["alpha", "bravo", "delta"]);
+    }
+
+    #[test]
+    fn root_extensions_valid_set_sorted_and_counts() {
+        let result = validate_root_extensions(
+            &[
+                "zeta:enabled",
+                "alpha:enabled",
+                "off:disabled",
+                "mystery:unknown",
+            ],
+            &[
+                "zeta:susfs",
+                "zeta:blacklist",
+                "alpha:mount-lifecycle",
+                "mystery:security-log",
+            ],
+        );
+        assert!(result.valid);
+        assert!(result.issues.is_empty());
+        assert_eq!(result.kind, "root_extensions_validation");
+        assert!(!result.applied);
+        assert!(!result.runtime_probe_performed);
+        assert_eq!(result.counts.extensions, 4);
+        assert_eq!(result.counts.enabled, 2);
+        assert_eq!(result.counts.disabled, 1);
+        assert_eq!(result.counts.unknown, 1);
+        assert_eq!(result.counts.capabilities, 4);
+        assert_eq!(result.extensions[0].id, "alpha");
+        assert_eq!(result.extensions[0].state, "enabled");
+        assert_eq!(result.extensions[3].id, "zeta");
+        assert_eq!(result.capabilities[0].id, "alpha");
+        assert_eq!(result.capabilities[0].capability, "mount-lifecycle");
+        assert_eq!(result.capabilities[1].id, "mystery");
+        assert_eq!(result.capabilities[1].capability, "security-log");
+        assert_eq!(result.capabilities[2].id, "zeta");
+        assert_eq!(result.capabilities[2].capability, "blacklist");
+        assert_eq!(result.capabilities[3].id, "zeta");
+        assert_eq!(result.capabilities[3].capability, "susfs");
+    }
+
+    #[test]
+    fn root_extensions_deduplicates_exact_entries() {
+        let result = validate_root_extensions(
+            &["a:enabled", "a:enabled", "b:disabled"],
+            &["a:susfs", "a:susfs", "a:blacklist"],
+        );
+        assert!(result.valid);
+        assert_eq!(result.extensions.len(), 2);
+        assert_eq!(result.capabilities.len(), 2);
+        assert_eq!(result.counts.extensions, 2);
+        assert_eq!(result.counts.capabilities, 2);
+    }
+
+    #[test]
+    fn root_extensions_conflicting_state_without_last_wins() {
+        let result = validate_root_extensions(&["a:enabled", "a:disabled"], &[]);
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "state");
+        assert_eq!(result.issues[0].entry, Some(1));
+        assert_eq!(result.issues[0].code, "conflicting_state");
+        assert_eq!(result.extensions.len(), 1);
+        assert_eq!(result.extensions[0].state, "enabled");
+    }
+
+    #[test]
+    fn root_extensions_capability_on_disabled_extension_is_an_issue() {
+        let result = validate_root_extensions(&["a:disabled"], &["a:susfs"]);
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "capability");
+        assert_eq!(result.issues[0].entry, Some(0));
+        assert_eq!(result.issues[0].code, "disabled_extension");
+        assert_eq!(result.capabilities.len(), 1);
+        assert_eq!(result.capabilities[0].capability, "susfs");
+    }
+
+    #[test]
+    fn root_extensions_capability_for_undeclared_extension_is_an_issue() {
+        let result = validate_root_extensions(&["a:enabled"], &["a:susfs", "ghost:susfs"]);
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "capability");
+        assert_eq!(result.issues[0].entry, Some(1));
+        assert_eq!(result.issues[0].code, "unknown_extension");
+        assert_eq!(result.capabilities.len(), 1);
+    }
+
+    #[test]
+    fn root_extensions_rejects_unknown_and_malformed_capability() {
+        for (raw, code) in [
+            ("a:teleport", "invalid_capability"),
+            ("a", "malformed_capability"),
+            ("a:susfs:extra", "malformed_capability"),
+        ] {
+            let result = validate_root_extensions(&["a:enabled"], &[raw]);
+            assert!(!result.valid, "{raw:?}");
+            assert!(result.capabilities.is_empty(), "{raw:?}");
+            assert_eq!(result.issues.len(), 1, "{raw:?}");
+            assert_eq!(result.issues[0].field, "capability", "{raw:?}");
+            assert_eq!(result.issues[0].entry, Some(0), "{raw:?}");
+            assert_eq!(result.issues[0].code, code, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn root_extensions_rejects_malformed_id_spec_and_state() {
+        for (raw, field, code) in [
+            ("a", "extension", "malformed_extension"),
+            ("a:enabled:extra", "extension", "malformed_extension"),
+            ("Bad:enabled", "id", "invalid_id"),
+            ("-lead:enabled", "id", "invalid_id"),
+            ("a.b:enabled", "id", "invalid_id"),
+            ("a:on", "state", "invalid_state"),
+        ] {
+            let result = validate_root_extensions(&[raw], &[]);
+            assert!(!result.valid, "{raw:?}");
+            assert!(result.extensions.is_empty(), "{raw:?}");
+            assert_eq!(result.issues.len(), 1, "{raw:?}");
+            assert_eq!(result.issues[0].field, field, "{raw:?}");
+            assert_eq!(result.issues[0].code, code, "{raw:?}");
+        }
+        let too_long = "a".repeat(MAX_ROOT_EXTENSION_ID_LEN + 1);
+        let raw = format!("{too_long}:enabled");
+        let result = validate_root_extensions(&[raw.as_str()], &[]);
+        assert_eq!(result.issues[0].code, "invalid_id");
+    }
+
+    #[test]
+    fn root_extensions_rejects_empty_list() {
+        let result = validate_root_extensions(&[], &[]);
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "extensions");
+        assert_eq!(result.issues[0].entry, None);
+        assert_eq!(result.issues[0].code, "empty_extensions");
+        assert_eq!(result.counts.extensions, 0);
+        assert_eq!(result.counts.capabilities, 0);
+    }
+
+    #[test]
+    fn root_extensions_accepts_caps_and_rejects_over_cap() {
+        let extensions: Vec<String> = (0..MAX_ROOT_EXTENSIONS)
+            .map(|index| format!("ext{index}:enabled"))
+            .collect();
+        let extension_specs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+        let mut capabilities: Vec<String> = Vec::new();
+        for index in 0..MAX_ROOT_EXTENSIONS {
+            for capability in ROOT_EXTENSION_CAPABILITIES {
+                capabilities.push(format!("ext{index}:{capability}"));
+            }
+        }
+        let capability_specs: Vec<&str> = capabilities.iter().map(String::as_str).collect();
+        assert_eq!(capability_specs.len(), MAX_ROOT_EXTENSION_CAPABILITIES);
+        let result = validate_root_extensions(&extension_specs, &capability_specs);
+        assert!(result.valid);
+        assert_eq!(result.counts.extensions, MAX_ROOT_EXTENSIONS);
+        assert_eq!(result.counts.capabilities, MAX_ROOT_EXTENSION_CAPABILITIES);
+
+        let mut over_extensions = extensions.clone();
+        over_extensions.push("extra:enabled".to_owned());
+        let over_extension_specs: Vec<&str> = over_extensions.iter().map(String::as_str).collect();
+        let result = validate_root_extensions(&over_extension_specs, &[]);
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "extensions");
+        assert_eq!(result.issues[0].code, "too_many_extensions");
+
+        let mut over_capabilities = capabilities.clone();
+        over_capabilities.push("ext0:susfs".to_owned());
+        let over_capability_specs: Vec<&str> =
+            over_capabilities.iter().map(String::as_str).collect();
+        let result = validate_root_extensions(&extension_specs, &over_capability_specs);
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "capabilities");
+        assert_eq!(result.issues[0].code, "too_many_capabilities");
+    }
+
+    #[test]
+    fn root_extensions_unknown_state_is_declared_and_accepts_capability() {
+        let result = validate_root_extensions(&["a:unknown"], &["a:blacklist"]);
+        assert!(result.valid);
+        assert_eq!(result.extensions[0].state, "unknown");
+        assert_eq!(result.counts.enabled, 0);
+        assert_eq!(result.counts.disabled, 0);
+        assert_eq!(result.counts.unknown, 1);
+        assert_eq!(result.counts.capabilities, 1);
     }
 }
