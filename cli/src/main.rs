@@ -1,9 +1,12 @@
+mod kpm_backend;
+
 use fusion_control::{
     capabilities, classify_root_evidence, feature, plan, registered_capabilities,
     validate_root_audit, validate_root_extensions, validate_root_grants, validate_root_integration,
     validate_root_modules, validate_root_profile, ProbeError, RootProfileInput, MAX_CONFIG_BYTES,
     SCHEMA_VERSION,
 };
+use kpm_backend::validate_kpm_backend;
 use serde_json::{json, Value};
 use std::io::{self, Read};
 use std::process::ExitCode;
@@ -171,6 +174,29 @@ fn parse_root_audit_args(args: &[String]) -> Result<RootAuditArgs, ProbeError> {
     Ok(parsed)
 }
 
+#[derive(Default)]
+struct KpmBackendArgs {
+    backends: Vec<String>,
+}
+
+fn parse_kpm_backend_args(args: &[String]) -> Result<KpmBackendArgs, ProbeError> {
+    let mut parsed = KpmBackendArgs::default();
+    let mut iter = args.iter();
+    while let Some(flag) = iter.next() {
+        if flag != "--backend" {
+            return Err(ProbeError::InvalidCommand);
+        }
+        let Some(value) = iter.next() else {
+            return Err(ProbeError::InvalidCommand);
+        };
+        if value.starts_with("--") {
+            return Err(ProbeError::InvalidCommand);
+        }
+        parsed.backends.push(value.clone());
+    }
+    Ok(parsed)
+}
+
 fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
     let (read_config, args) = if args.first().is_some_and(|arg| arg == "--config-stdin") {
         (true, &args[1..])
@@ -197,6 +223,7 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
         RootExtensions(RootExtensionsArgs),
         RootIntegration(RootIntegrationArgs),
         RootAudit(RootAuditArgs),
+        KpmBackend(KpmBackendArgs),
     }
     let target = match args {
         [only] if only == "capabilities" => Target::Capabilities,
@@ -242,6 +269,12 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
                 return Err(ProbeError::InvalidCommand);
             }
             Target::RootAudit(parse_root_audit_args(rest)?)
+        }
+        [first, second, rest @ ..] if first == "kpm" && second == "backend" => {
+            if read_config || rest.iter().any(|arg| arg == "--config-stdin") {
+                return Err(ProbeError::InvalidCommand);
+            }
+            Target::KpmBackend(parse_kpm_backend_args(rest)?)
         }
         [first, rest @ ..] if first == "plan" => {
             if rest.is_empty() {
@@ -327,6 +360,10 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
         Target::RootAudit(audit) => {
             let event_specs: Vec<&str> = audit.events.iter().map(String::as_str).collect();
             json!(validate_root_audit(&event_specs))
+        }
+        Target::KpmBackend(backend) => {
+            let backend_specs: Vec<&str> = backend.backends.iter().map(String::as_str).collect();
+            json!(validate_kpm_backend(&backend_specs))
         }
     })
 }
