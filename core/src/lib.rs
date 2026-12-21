@@ -4321,11 +4321,8 @@ mod tests {
 
     #[test]
     fn root_policy_conflicting_effect_retains_first_without_last_wins() {
-        let result = validate_root_policy(&[
-            "app:allow:system",
-            "app:deny:system",
-            "app:audit:module",
-        ]);
+        let result =
+            validate_root_policy(&["app:allow:system", "app:deny:system", "app:audit:module"]);
         assert!(!result.valid);
         assert_eq!(result.issues.len(), 1);
         assert_eq!(result.issues[0].field, "effect");
