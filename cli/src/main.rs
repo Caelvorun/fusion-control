@@ -3,8 +3,8 @@ mod kpm_backend;
 use fusion_control::{
     capabilities, classify_root_evidence, feature, plan, registered_capabilities,
     validate_root_audit, validate_root_extensions, validate_root_grants, validate_root_integration,
-    validate_root_modules, validate_root_profile, ProbeError, RootProfileInput, MAX_CONFIG_BYTES,
-    SCHEMA_VERSION,
+    validate_root_modules, validate_root_policy, validate_root_profile, ProbeError,
+    RootProfileInput, MAX_CONFIG_BYTES, SCHEMA_VERSION,
 };
 use kpm_backend::validate_kpm_backend;
 use serde_json::{json, Value};
@@ -175,6 +175,29 @@ fn parse_root_audit_args(args: &[String]) -> Result<RootAuditArgs, ProbeError> {
 }
 
 #[derive(Default)]
+struct RootPolicyArgs {
+    rules: Vec<String>,
+}
+
+fn parse_root_policy_args(args: &[String]) -> Result<RootPolicyArgs, ProbeError> {
+    let mut parsed = RootPolicyArgs::default();
+    let mut iter = args.iter();
+    while let Some(flag) = iter.next() {
+        if flag != "--rule" {
+            return Err(ProbeError::InvalidCommand);
+        }
+        let Some(value) = iter.next() else {
+            return Err(ProbeError::InvalidCommand);
+        };
+        if value.starts_with("--") {
+            return Err(ProbeError::InvalidCommand);
+        }
+        parsed.rules.push(value.clone());
+    }
+    Ok(parsed)
+}
+
+#[derive(Default)]
 struct KpmBackendArgs {
     backends: Vec<String>,
 }
@@ -223,6 +246,7 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
         RootExtensions(RootExtensionsArgs),
         RootIntegration(RootIntegrationArgs),
         RootAudit(RootAuditArgs),
+        RootPolicy(RootPolicyArgs),
         KpmBackend(KpmBackendArgs),
     }
     let target = match args {
@@ -269,6 +293,12 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
                 return Err(ProbeError::InvalidCommand);
             }
             Target::RootAudit(parse_root_audit_args(rest)?)
+        }
+        [first, second, rest @ ..] if first == "root" && second == "policy" => {
+            if read_config || rest.iter().any(|arg| arg == "--config-stdin") {
+                return Err(ProbeError::InvalidCommand);
+            }
+            Target::RootPolicy(parse_root_policy_args(rest)?)
         }
         [first, second, rest @ ..] if first == "kpm" && second == "backend" => {
             if read_config || rest.iter().any(|arg| arg == "--config-stdin") {
@@ -360,6 +390,10 @@ fn run(args: &[String], input: impl Read) -> Result<Value, ProbeError> {
         Target::RootAudit(audit) => {
             let event_specs: Vec<&str> = audit.events.iter().map(String::as_str).collect();
             json!(validate_root_audit(&event_specs))
+        }
+        Target::RootPolicy(policy) => {
+            let rule_specs: Vec<&str> = policy.rules.iter().map(String::as_str).collect();
+            json!(validate_root_policy(&rule_specs))
         }
         Target::KpmBackend(backend) => {
             let backend_specs: Vec<&str> = backend.backends.iter().map(String::as_str).collect();

@@ -117,6 +117,18 @@ class SchemaContractTest(unittest.TestCase):
               "--event", "c:module:granted",
               "--event", "Bad:system:error"], b""),
             (["root", "audit"], b""),
+            (["root", "policy",
+              "--rule", "zeta:audit:system",
+              "--rule", "alpha:allow:authorization",
+              "--rule", "off:deny:module"], b""),
+            (["root", "policy",
+              "--rule", "a:allow:system",
+              "--rule", "a:deny:system",
+              "--rule", "a:allow:system",
+              "--rule", "b:allow:teleport",
+              "--rule", "c:module:granted",
+              "--rule", "Bad:deny:error"], b""),
+            (["root", "policy"], b""),
         ]:
             with self.subTest(args=args):
                 p, response = invoke(args, data)
@@ -170,6 +182,12 @@ class SchemaContractTest(unittest.TestCase):
             (["--config-stdin", "root", "audit", "--event", "a:system:allowed"], b"", "invalid_command"),
             (["root", "audit", "--config-stdin"], b"", "invalid_command"),
             (["root", "audit", "--event", "a:system:allowed", "--config-stdin"], b"", "invalid_command"),
+            (["root", "policy", "--unknown", "x"], b"", "invalid_command"),
+            (["root", "policy", "--rule"], b"", "invalid_command"),
+            (["root", "policy", "--rule", "--rule", "a:allow:system"], b"", "invalid_command"),
+            (["--config-stdin", "root", "policy", "--rule", "a:allow:system"], b"", "invalid_command"),
+            (["root", "policy", "--config-stdin"], b"", "invalid_command"),
+            (["root", "policy", "--rule", "a:allow:system", "--config-stdin"], b"", "invalid_command"),
         ]:
             with self.subTest(code=code):
                 p, response = invoke(args, data)
@@ -563,6 +581,61 @@ class SchemaContractTest(unittest.TestCase):
                 self.assertFalse(VALIDATOR.is_valid(changed))
         changed = copy.deepcopy(valid)
         changed["result"]["events"].append(changed["result"]["events"][0])
+        self.assertFalse(VALIDATOR.is_valid(changed))
+
+    def test_root_policy_rejects_apply_runtime_and_invalid_claims(self):
+        valid_args = [
+            "root", "policy",
+            "--rule", "zeta:audit:system",
+            "--rule", "alpha:allow:authorization",
+            "--rule", "off:deny:module",
+        ]
+        invalid_args = [
+            "root", "policy",
+            "--rule", "a:allow:system",
+            "--rule", "a:deny:system",
+            "--rule", "b:allow:teleport",
+            "--rule", "c:module:granted",
+            "--rule", "Bad:deny:error",
+        ]
+        _, valid = invoke(valid_args)
+        _, invalid = invoke(invalid_args)
+        for response in (valid, invalid):
+            self.assertTrue(response["ok"])
+            VALIDATOR.validate(response)
+        for field, value in [("applied", True),
+                             ("runtime_probe_performed", True)]:
+            with self.subTest(field=field):
+                changed = copy.deepcopy(valid)
+                changed["result"][field] = value
+                self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["valid"] = False
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(invalid)
+        changed["result"]["valid"] = True
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["issues"].append({
+            "field": "rules",
+            "entry": None,
+            "code": "empty_rules",
+            "message": "tampered",
+        })
+        self.assertFalse(VALIDATOR.is_valid(changed))
+        for field in ("rules", "allow", "deny", "audit"):
+            with self.subTest(tampered_count=field):
+                changed = copy.deepcopy(valid)
+                changed["result"]["counts"][field] = -1
+                self.assertFalse(VALIDATOR.is_valid(changed))
+        for field, value in [("id", "Bad"), ("effect", "granted"),
+                             ("scope", "teleport")]:
+            with self.subTest(tampered_rule=field):
+                changed = copy.deepcopy(valid)
+                changed["result"]["rules"][0][field] = value
+                self.assertFalse(VALIDATOR.is_valid(changed))
+        changed = copy.deepcopy(valid)
+        changed["result"]["rules"].append(changed["result"]["rules"][0])
         self.assertFalse(VALIDATOR.is_valid(changed))
 
     def test_rejects_false_runtime_and_mixed_envelopes(self):

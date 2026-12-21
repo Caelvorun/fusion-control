@@ -26,7 +26,7 @@ supported/enabled 可为 null（未知）；不允许将未知当成 false 或 t
 
 P1 已实现 `status`、`capabilities`、`feature get ID`、`plan ID`、
 `root detect [EVIDENCE...]`、`root profile`、`root grants`、`root modules`、
-`root extensions`、`root integration`、`root audit` 和 `kpm backend`。配置类命令可用 `--config-stdin` 输入
+`root extensions`、`root integration`、`root audit`、`root policy` 和 `kpm backend`。配置类命令可用 `--config-stdin` 输入
 调用方提供的纯文本 Kconfig（最多 1 MiB）；缺失或未观察到的值保持未知。
 `verification=config` 只表示提供的配置中有明确记录，不代表在当前设备上
 启用；此时 `enabled=null`。单次 CLI 调用使用 `request_id=null`。
@@ -117,6 +117,17 @@ category 仅允许 `authorization`、`configuration`、`module`、`system`；out
 回显保留首个接受的 outcome；未知 category/outcome、畸形描述与无效 id 产生字段级或条目级 `issues`
 且 `valid=false`，成功信封仍为 `ok=true`；未知参数、缺值、`--` 开头的值与 `--config-stdin` 报
 `invalid_command`；无事件时返回 `valid=false` 与 `empty_events`。
+`root policy [--rule ID:EFFECT:SCOPE]...` 同样不接受 stdin/配置（`--config-stdin` 被拒绝），
+只对调用方提供的抽象策略规则语法 token 做纯语法与一致性校验，不读取任何策略文件或日志，不探测文件、进程、
+网络或设备，不应用任何变更，也不声称任何设备策略存在或设备状态：输出 `kind=root_policy_validation`、
+`applied=false`、`runtime_probe_performed=false`，回显按 id 再按 scope 排序的 rules（id+effect+scope）
+以及基于归一化回显的 `counts`（rules/allow/deny/audit）。id 为 1-64 字节小写 ASCII 标识符，首字符为
+小写字母或数字，其余仅允许小写字母、数字、`_`、`-`；effect 仅允许 `allow`、`deny`、`audit`；scope 仅允许
+`authorization`、`configuration`、`module`、`system`；这些仅为调用方给出的抽象语法标记，不代表真实策略
+文件、日志或设备策略；规则 1-256 条。相同条目去重；相同 `(id, scope)` 不同 effect 报冲突而不采用
+last-wins，回显保留首个接受的 effect；未知 effect/scope、畸形描述与无效 id 产生字段级或条目级 `issues`
+且 `valid=false`，成功信封仍为 `ok=true`；未知参数、缺值、`--` 开头的值与 `--config-stdin` 报
+`invalid_command`；无规则时返回 `valid=false` 与 `empty_rules`。
 `kpm backend [--backend ID:STATE]...` 同样不接受 stdin/配置（`--config-stdin` 被拒绝），
 只对调用方提供的 KPM 后端描述与互斥规则做纯语法与一致性校验，不探测文件、内核、进程、
 网络或设备，不加载或切换任何后端，也不声称任何后端在设备上可用或已激活：输出
