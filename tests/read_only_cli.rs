@@ -1211,3 +1211,135 @@ fn root_audit_rejects_unknown_flags_missing_values_and_config_stdin() {
         assert!(reply.get("result").is_none(), "{args:?}");
     }
 }
+
+#[test]
+fn root_policy_validates_sorted_and_counts_without_applying() {
+    let (exit, reply) = invoke(
+        &[
+            "root",
+            "policy",
+            "--rule",
+            "zeta:audit:system",
+            "--rule",
+            "alpha:allow:authorization",
+            "--rule",
+            "off:deny:module",
+            "--rule",
+            "zeta:audit:system",
+        ],
+        b"",
+    );
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    let result = &reply["result"];
+    assert_eq!(result["kind"], "root_policy_validation");
+    assert_eq!(result["applied"], false);
+    assert_eq!(result["runtime_probe_performed"], false);
+    assert_eq!(result["valid"], true);
+    assert_eq!(result["issues"], serde_json::json!([]));
+    assert_eq!(
+        result["rules"],
+        serde_json::json!([
+            {"id": "alpha", "effect": "allow", "scope": "authorization"},
+            {"id": "off", "effect": "deny", "scope": "module"},
+            {"id": "zeta", "effect": "audit", "scope": "system"},
+        ])
+    );
+    assert_eq!(
+        result["counts"],
+        serde_json::json!({
+            "rules": 3,
+            "allow": 1,
+            "deny": 1,
+            "audit": 1,
+        })
+    );
+}
+
+#[test]
+fn root_policy_reports_issues_and_keeps_the_success_envelope() {
+    let (exit, reply) = invoke(
+        &[
+            "root",
+            "policy",
+            "--rule",
+            "a:allow:system",
+            "--rule",
+            "a:deny:system",
+            "--rule",
+            "b:allow:teleport",
+            "--rule",
+            "c:module:granted",
+            "--rule",
+            "Bad:deny:authorization",
+        ],
+        b"",
+    );
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    let result = &reply["result"];
+    assert_eq!(result["kind"], "root_policy_validation");
+    assert_eq!(result["applied"], false);
+    assert_eq!(result["runtime_probe_performed"], false);
+    assert_eq!(result["valid"], false);
+    let issues = result["issues"].as_array().unwrap();
+    for (field, entry, code) in [
+        ("effect", Some(1u64), "conflicting_effect"),
+        ("scope", Some(2), "unknown_scope"),
+        ("effect", Some(3), "unknown_effect"),
+        ("id", Some(4), "invalid_id"),
+    ] {
+        assert!(
+            issues.iter().any(|issue| {
+                issue["field"] == field && issue["entry"].as_u64() == entry && issue["code"] == code
+            }),
+            "{field} {entry:?} {code}"
+        );
+    }
+    assert_eq!(result["rules"].as_array().unwrap().len(), 1);
+    assert_eq!(result["rules"][0]["effect"], "allow");
+
+    let (exit, reply) = invoke(&["root", "policy"], b"");
+    assert_eq!(exit, Some(0));
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["result"]["valid"], false);
+    assert_eq!(
+        reply["result"]["issues"][0],
+        serde_json::json!({
+            "field": "rules",
+            "entry": null,
+            "code": "empty_rules",
+            "message": "At least one policy rule is required.",
+        })
+    );
+}
+
+#[test]
+fn root_policy_rejects_unknown_flags_missing_values_and_config_stdin() {
+    for args in [
+        &["root", "policy", "--unknown", "x"][..],
+        &["root", "policy", "--rule"][..],
+        &["root", "policy", "--rule", "--rule", "a:allow:system"][..],
+        &[
+            "--config-stdin",
+            "root",
+            "policy",
+            "--rule",
+            "a:allow:system",
+        ][..],
+        &["root", "policy", "--config-stdin"][..],
+        &[
+            "root",
+            "policy",
+            "--rule",
+            "a:allow:system",
+            "--config-stdin",
+        ][..],
+    ] {
+        let (exit, reply) = invoke(args, b"");
+        assert_eq!(exit, Some(2), "{args:?}");
+        assert_eq!(reply["ok"], false, "{args:?}");
+        assert_eq!(reply["error"]["code"], "invalid_command", "{args:?}");
+        assert!(reply.get("result").is_none(), "{args:?}");
+    }
+}

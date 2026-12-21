@@ -71,6 +71,9 @@
             },
             {
               "$ref": "#/$defs/root_audit_validation"
+            },
+            {
+              "$ref": "#/$defs/root_policy_validation"
             }
           ]
         }
@@ -1864,6 +1867,185 @@
           "then": {
             "properties": {
               "events": {
+                "minItems": 1
+              },
+              "issues": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "issues": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "root_policy_rule": {
+      "description": "Normalized caller-asserted policy rule syntax. No policy file or log is read and no device policy existence or state is claimed; id, effect and scope are abstract syntax tokens only.",
+      "type": "object",
+      "required": [
+        "id",
+        "effect",
+        "scope"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "effect": {
+          "enum": [
+            "allow",
+            "deny",
+            "audit"
+          ]
+        },
+        "scope": {
+          "enum": [
+            "authorization",
+            "configuration",
+            "module",
+            "system"
+          ]
+        }
+      }
+    },
+    "root_policy_issue": {
+      "type": "object",
+      "required": [
+        "field",
+        "entry",
+        "code",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "enum": [
+            "rules",
+            "rule",
+            "id",
+            "effect",
+            "scope"
+          ]
+        },
+        "entry": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "code": {
+          "enum": [
+            "empty_rules",
+            "too_many_rules",
+            "malformed_rule",
+            "invalid_id",
+            "unknown_effect",
+            "unknown_scope",
+            "conflicting_effect"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "root_policy_counts": {
+      "type": "object",
+      "required": [
+        "rules",
+        "allow",
+        "deny",
+        "audit"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "rules": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "allow": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "deny": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "audit": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "root_policy_validation": {
+      "description": "Pure read-only validation of caller-supplied abstract policy rule syntax tokens. No policy file or log is read, no filesystem, process, network or device is probed, nothing is applied, and no device policy existence or state is claimed. Rules are normalized, deduplicated and sorted by id then scope; effects and scopes are abstract syntax labels from fixed allowlists and counts describe the normalized echo.",
+      "type": "object",
+      "required": [
+        "kind",
+        "applied",
+        "runtime_probe_performed",
+        "valid",
+        "rules",
+        "counts",
+        "issues"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "root_policy_validation"
+        },
+        "applied": {
+          "const": false
+        },
+        "runtime_probe_performed": {
+          "const": false
+        },
+        "valid": {
+          "type": "boolean"
+        },
+        "rules": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/root_policy_rule"
+          }
+        },
+        "counts": {
+          "$ref": "#/$defs/root_policy_counts"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/root_policy_issue"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "valid": {
+                "const": true
+              }
+            },
+            "required": [
+              "valid"
+            ]
+          },
+          "then": {
+            "properties": {
+              "rules": {
                 "minItems": 1
               },
               "issues": {

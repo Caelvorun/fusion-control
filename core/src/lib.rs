@@ -2547,6 +2547,229 @@ pub fn validate_root_audit(events: &[&str]) -> RootAuditValidation {
     }
 }
 
+pub const MAX_ROOT_POLICY_RULES: usize = 256;
+pub const MAX_ROOT_POLICY_ID_LEN: usize = 64;
+
+const ROOT_POLICY_EFFECTS: [&str; 3] = ["allow", "deny", "audit"];
+const ROOT_POLICY_SCOPES: [&str; 4] = ["authorization", "configuration", "module", "system"];
+
+#[derive(Debug, Serialize)]
+pub struct RootPolicyIssue {
+    pub field: &'static str,
+    /// Index of the offending entry within the rules list, or `None`
+    /// for list-level issues.
+    pub entry: Option<usize>,
+    pub code: &'static str,
+    pub message: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootPolicyRuleEcho {
+    pub id: String,
+    pub effect: &'static str,
+    pub scope: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootPolicyCounts {
+    pub rules: usize,
+    pub allow: usize,
+    pub deny: usize,
+    pub audit: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootPolicyValidation {
+    pub kind: &'static str,
+    pub applied: bool,
+    pub runtime_probe_performed: bool,
+    pub valid: bool,
+    pub rules: Vec<RootPolicyRuleEcho>,
+    pub counts: RootPolicyCounts,
+    pub issues: Vec<RootPolicyIssue>,
+}
+
+fn push_policy_issue(
+    issues: &mut Vec<RootPolicyIssue>,
+    field: &'static str,
+    entry: Option<usize>,
+    code: &'static str,
+    message: &'static str,
+) {
+    issues.push(RootPolicyIssue {
+        field,
+        entry,
+        code,
+        message,
+    });
+}
+
+/// A policy rule id is a bounded lowercase ASCII identifier. It is syntax only
+/// and is never interpreted as a policy file entry, path, package or device
+/// object.
+fn valid_root_policy_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_ROOT_POLICY_ID_LEN
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
+}
+
+fn canonical_root_policy_effect(value: &str) -> Option<&'static str> {
+    ROOT_POLICY_EFFECTS
+        .iter()
+        .copied()
+        .find(|effect| *effect == value)
+}
+
+fn canonical_root_policy_scope(value: &str) -> Option<&'static str> {
+    ROOT_POLICY_SCOPES
+        .iter()
+        .copied()
+        .find(|scope| *scope == value)
+}
+
+/// Validates caller-supplied abstract policy rules: `id:effect:scope` syntax
+/// tokens. This is pure syntax and consistency validation: it reads no policy
+/// file or log, performs no filesystem, process, network or device probing,
+/// applies nothing, and claims no device policy exists. Effects and scopes are
+/// fixed allowlists; identical entries deduplicate and conflicting effects for
+/// one id and scope are reported rather than last-wins, while the echo retains
+/// the first accepted effect.
+pub fn validate_root_policy(rules: &[&str]) -> RootPolicyValidation {
+    let mut issues = Vec::new();
+    if rules.is_empty() {
+        push_policy_issue(
+            &mut issues,
+            "rules",
+            None,
+            "empty_rules",
+            "At least one policy rule is required.",
+        );
+    }
+    if rules.len() > MAX_ROOT_POLICY_RULES {
+        push_policy_issue(
+            &mut issues,
+            "rules",
+            None,
+            "too_many_rules",
+            "At most 256 policy rules are accepted.",
+        );
+    }
+    let mut normalized: Vec<RootPolicyRuleEcho> = Vec::new();
+    for (index, raw) in rules.iter().enumerate() {
+        let mut segments = raw.split(':');
+        let (Some(id), Some(effect_raw), Some(scope_raw), None) = (
+            segments.next(),
+            segments.next(),
+            segments.next(),
+            segments.next(),
+        ) else {
+            push_policy_issue(
+                &mut issues,
+                "rule",
+                Some(index),
+                "malformed_rule",
+                "Policy rule must be id:effect:scope.",
+            );
+            continue;
+        };
+        let id_ok = valid_root_policy_id(id);
+        if !id_ok {
+            push_policy_issue(
+                &mut issues,
+                "id",
+                Some(index),
+                "invalid_id",
+                "Policy rule id must be 1-64 lowercase ASCII letters, digits, '_' or '-', starting with a letter or digit.",
+            );
+        }
+        let effect = canonical_root_policy_effect(effect_raw);
+        if effect.is_none() {
+            push_policy_issue(
+                &mut issues,
+                "effect",
+                Some(index),
+                "unknown_effect",
+                "Policy effect must be allow, deny or audit.",
+            );
+        }
+        let scope = canonical_root_policy_scope(scope_raw);
+        if scope.is_none() {
+            push_policy_issue(
+                &mut issues,
+                "scope",
+                Some(index),
+                "unknown_scope",
+                "Policy scope must be authorization, configuration, module or system.",
+            );
+        }
+        let (Some(effect), Some(scope)) = (effect, scope) else {
+            continue;
+        };
+        if !id_ok {
+            continue;
+        }
+        if let Some(existing) = normalized
+            .iter()
+            .find(|rule| rule.id == id && rule.scope == scope)
+        {
+            if existing.effect != effect {
+                push_policy_issue(
+                    &mut issues,
+                    "effect",
+                    Some(index),
+                    "conflicting_effect",
+                    "Conflicting effects for the same policy rule id and scope.",
+                );
+            }
+        } else {
+            normalized.push(RootPolicyRuleEcho {
+                id: id.to_owned(),
+                effect,
+                scope,
+            });
+        }
+    }
+    normalized.sort_by(|left, right| {
+        left.id
+            .cmp(&right.id)
+            .then_with(|| left.scope.cmp(right.scope))
+    });
+    let allow = normalized
+        .iter()
+        .filter(|rule| rule.effect == "allow")
+        .count();
+    let deny = normalized
+        .iter()
+        .filter(|rule| rule.effect == "deny")
+        .count();
+    let audit = normalized
+        .iter()
+        .filter(|rule| rule.effect == "audit")
+        .count();
+    let rule_count = normalized.len();
+    let valid = issues.is_empty();
+    RootPolicyValidation {
+        kind: "root_policy_validation",
+        applied: false,
+        runtime_probe_performed: false,
+        valid,
+        counts: RootPolicyCounts {
+            rules: rule_count,
+            allow,
+            deny,
+            audit,
+        },
+        rules: normalized,
+        issues,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4043,5 +4266,190 @@ mod tests {
         assert_eq!(result.issues[0].field, "events");
         assert_eq!(result.issues[0].entry, None);
         assert_eq!(result.issues[0].code, "too_many_events");
+    }
+
+    #[test]
+    fn root_policy_valid_list_is_sorted_and_counted_without_applying() {
+        let result = validate_root_policy(&[
+            "zeta:audit:system",
+            "alpha:allow:authorization",
+            "alpha:deny:module",
+            "beta:audit:configuration",
+            "gamma:deny:module",
+        ]);
+        assert!(result.valid);
+        assert!(result.issues.is_empty());
+        assert_eq!(result.kind, "root_policy_validation");
+        assert!(!result.applied);
+        assert!(!result.runtime_probe_performed);
+        let echo: Vec<_> = result
+            .rules
+            .iter()
+            .map(|rule| (rule.id.as_str(), rule.effect, rule.scope))
+            .collect();
+        assert_eq!(
+            echo,
+            [
+                ("alpha", "allow", "authorization"),
+                ("alpha", "deny", "module"),
+                ("beta", "audit", "configuration"),
+                ("gamma", "deny", "module"),
+                ("zeta", "audit", "system"),
+            ]
+        );
+        assert_eq!(result.counts.rules, 5);
+        assert_eq!(result.counts.allow, 1);
+        assert_eq!(result.counts.deny, 2);
+        assert_eq!(result.counts.audit, 2);
+    }
+
+    #[test]
+    fn root_policy_deduplicates_exact_entries() {
+        let result = validate_root_policy(&[
+            "app:allow:authorization",
+            "app:allow:authorization",
+            "app:deny:system",
+            "app:deny:system",
+        ]);
+        assert!(result.valid);
+        assert!(result.issues.is_empty());
+        assert_eq!(result.rules.len(), 2);
+        assert_eq!(result.counts.rules, 2);
+        assert_eq!(result.counts.allow, 1);
+        assert_eq!(result.counts.deny, 1);
+    }
+
+    #[test]
+    fn root_policy_conflicting_effect_retains_first_without_last_wins() {
+        let result =
+            validate_root_policy(&["app:allow:system", "app:deny:system", "app:audit:module"]);
+        assert!(!result.valid);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "effect");
+        assert_eq!(result.issues[0].entry, Some(1));
+        assert_eq!(result.issues[0].code, "conflicting_effect");
+        let system = result
+            .rules
+            .iter()
+            .find(|rule| rule.id == "app" && rule.scope == "system")
+            .unwrap();
+        assert_eq!(system.effect, "allow");
+        assert_eq!(result.rules.len(), 2);
+        assert_eq!(result.counts.allow, 1);
+        assert_eq!(result.counts.deny, 0);
+        assert_eq!(result.counts.audit, 1);
+    }
+
+    #[test]
+    fn root_policy_allows_same_id_across_distinct_scopes() {
+        let result = validate_root_policy(&[
+            "app:allow:system",
+            "app:deny:authorization",
+            "app:audit:module",
+        ]);
+        assert!(result.valid);
+        assert!(result.issues.is_empty());
+        assert_eq!(result.rules.len(), 3);
+        assert_eq!(result.counts.rules, 3);
+        assert_eq!(result.counts.allow, 1);
+        assert_eq!(result.counts.deny, 1);
+        assert_eq!(result.counts.audit, 1);
+    }
+
+    #[test]
+    fn root_policy_rejects_unknown_scope() {
+        let result = validate_root_policy(&["app:allow:kernel"]);
+        assert!(!result.valid);
+        assert!(result.rules.is_empty());
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "scope");
+        assert_eq!(result.issues[0].entry, Some(0));
+        assert_eq!(result.issues[0].code, "unknown_scope");
+    }
+
+    #[test]
+    fn root_policy_rejects_unknown_effect() {
+        let result = validate_root_policy(&["app:grant:system"]);
+        assert!(!result.valid);
+        assert!(result.rules.is_empty());
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "effect");
+        assert_eq!(result.issues[0].entry, Some(0));
+        assert_eq!(result.issues[0].code, "unknown_effect");
+    }
+
+    #[test]
+    fn root_policy_rejects_malformed_id() {
+        for id in [
+            "",
+            "-leading",
+            "Upper",
+            "has space",
+            "tab\tname",
+            "slash/name",
+            "dot.name",
+            "unicod\u{e9}",
+        ] {
+            let raw = format!("{id}:allow:system");
+            let result = validate_root_policy(&[raw.as_str()]);
+            assert!(!result.valid, "{id:?}");
+            assert!(result.rules.is_empty(), "{id:?}");
+            assert_eq!(result.issues.len(), 1, "{id:?}");
+            assert_eq!(result.issues[0].field, "id", "{id:?}");
+            assert_eq!(result.issues[0].entry, Some(0), "{id:?}");
+            assert_eq!(result.issues[0].code, "invalid_id", "{id:?}");
+        }
+        let too_long = "a".repeat(MAX_ROOT_POLICY_ID_LEN + 1);
+        let raw = format!("{too_long}:allow:system");
+        let result = validate_root_policy(&[raw.as_str()]);
+        assert!(!result.valid);
+        assert_eq!(result.issues[0].code, "invalid_id");
+    }
+
+    #[test]
+    fn root_policy_rejects_malformed_entry_shape() {
+        for raw in ["", "app", "app:allow", "app:allow:system:extra"] {
+            let result = validate_root_policy(&[raw]);
+            assert!(!result.valid, "{raw:?}");
+            assert!(result.rules.is_empty(), "{raw:?}");
+            assert_eq!(result.issues.len(), 1, "{raw:?}");
+            assert_eq!(result.issues[0].field, "rule", "{raw:?}");
+            assert_eq!(result.issues[0].entry, Some(0), "{raw:?}");
+            assert_eq!(result.issues[0].code, "malformed_rule", "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn root_policy_rejects_empty_list() {
+        let result = validate_root_policy(&[]);
+        assert!(!result.valid);
+        assert!(result.rules.is_empty());
+        assert_eq!(result.counts.rules, 0);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "rules");
+        assert_eq!(result.issues[0].entry, None);
+        assert_eq!(result.issues[0].code, "empty_rules");
+    }
+
+    #[test]
+    fn root_policy_accepts_cap_and_rejects_over_cap() {
+        let owned: Vec<String> = (0..MAX_ROOT_POLICY_RULES)
+            .map(|index| format!("rule{index}:allow:system"))
+            .collect();
+        let specs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let result = validate_root_policy(&specs);
+        assert!(result.valid);
+        assert_eq!(result.counts.rules, MAX_ROOT_POLICY_RULES);
+
+        let extra = format!("rule{MAX_ROOT_POLICY_RULES}:allow:system");
+        let mut over = specs;
+        over.push(extra.as_str());
+        let result = validate_root_policy(&over);
+        assert!(!result.valid);
+        assert_eq!(result.counts.rules, MAX_ROOT_POLICY_RULES + 1);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].field, "rules");
+        assert_eq!(result.issues[0].entry, None);
+        assert_eq!(result.issues[0].code, "too_many_rules");
     }
 }
