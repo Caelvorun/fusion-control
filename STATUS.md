@@ -1,5 +1,9 @@
 # Project status
 
+## 2026-12-31 — CHARON_PLAN.md 双线同步更新
+
+- Updated `CHARON_PLAN.md` to current dual-line state: 6.6 stable lane (OnePlusOSS 6.6.118 fixed) and 6.18 Charon-Next lane (ACK android17-6.18 6.18.68; exp native SUSFS+NOMOUNT+HMBird II+memcomp built, not device-verified; SukiSU Nova built-in+KPM on its own branch; KernelSU-Next kg6 in the AK3 line) are maintained in sync under one plan. Root section rewritten to actual five-manager integration state; phase table gained a current-status column; stale candidates corrected (ReSukiSU→BakaSU, SukiSU Ultra→Nova, APatch/FolkPatch capped at 6.12). Upstream levels recorded: JlANBA r11 6.18.71, palazik test-102 6.18.70, ACK official GKI 2026-12 branch at 6.18.39; 6.18.71 deferred (upstream test-103 bootloop on OnePlus 13). No code, config, pin or version change; no device validation claimed. ROADMAP.md pointer updated to match.
+
 ## 2026-12-21 — Read-only root.policy validation skeleton
 
 - Added `validate_root_policy` and `root policy [--rule ID:EFFECT:SCOPE]...` as pure read-only validation of caller-supplied abstract policy rule syntax tokens. It reads no policy file or log, performs no filesystem, process, network or device probing, applies nothing (`applied=false`) and reports `runtime_probe_performed=false`; both consts are enforced in the schema. No device policy existence or state is claimed: ids are opaque lowercase syntax identifiers, effects and scopes are fixed allowlists and every token is an abstract caller assertion.
